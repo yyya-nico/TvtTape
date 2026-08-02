@@ -927,7 +927,7 @@ void CTvtTape::UpdatePreviewWindow()
 
     UpdatePreviewWindowPosition();
     ::ShowWindow(m_hwndPreview, SW_SHOWNOACTIVATE);
-    ::InvalidateRect(m_hwndPreview, nullptr, TRUE);
+    ::InvalidateRect(m_hwndPreview, nullptr, FALSE);
 }
 
 void CTvtTape::EnsurePreviewWindow()
@@ -1093,7 +1093,7 @@ void CTvtTape::ClearPreviewFrame()
     m_PreviewFrameRowBytes = 0;
     ::LeaveCriticalSection(&m_PreviewLock);
     if (m_hwndPreview)
-        ::InvalidateRect(m_hwndPreview, nullptr, TRUE);
+        ::InvalidateRect(m_hwndPreview, nullptr, FALSE);
 }
 
 bool CTvtTape::ParsePatPacket(const BYTE *pPayload, size_t payloadSize)
@@ -1222,6 +1222,10 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
+    case WM_ERASEBKGND:
+        // Prevent default erase to avoid black flash between frame updates.
+        return 1;
+
     case WM_DESTROY:
         if (pThis && pThis->m_hwndPreview == hwnd)
             pThis->m_hwndPreview = nullptr;
@@ -1235,8 +1239,6 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
             RECT rc{};
             ::GetClientRect(hwnd, &rc);
             HBRUSH hbr = ::CreateSolidBrush(RGB(0x10, 0x10, 0x10));
-            ::FillRect(hdc, &rc, hbr);
-            ::DeleteObject(hbr);
 
             if (pThis) {
                 ::EnterCriticalSection(&pThis->m_PreviewLock);
@@ -1283,6 +1285,8 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                     }
                     const int drawLeft = rc.left + (destWidth - drawWidth) / 2;
                     const int drawTop = rc.top + (destHeight - drawHeight) / 2;
+                    const int drawRight = drawLeft + drawWidth;
+                    const int drawBottom = drawTop + drawHeight;
 
                     ::SetStretchBltMode(hdc, HALFTONE);
                     ::StretchDIBits(
@@ -1299,9 +1303,33 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                         &bmi,
                         DIB_RGB_COLORS,
                         SRCCOPY);
+
+                    // Fill only letterbox areas to avoid full-screen black flash each frame.
+                    if (drawTop > rc.top) {
+                        RECT bar = { rc.left, rc.top, rc.right, drawTop };
+                        ::FillRect(hdc, &bar, hbr);
+                    }
+                    if (drawBottom < rc.bottom) {
+                        RECT bar = { rc.left, drawBottom, rc.right, rc.bottom };
+                        ::FillRect(hdc, &bar, hbr);
+                    }
+                    if (drawLeft > rc.left) {
+                        RECT bar = { rc.left, drawTop, drawLeft, drawBottom };
+                        ::FillRect(hdc, &bar, hbr);
+                    }
+                    if (drawRight < rc.right) {
+                        RECT bar = { drawRight, drawTop, rc.right, drawBottom };
+                        ::FillRect(hdc, &bar, hbr);
+                    }
+                } else {
+                    ::FillRect(hdc, &rc, hbr);
                 }
                 ::LeaveCriticalSection(&pThis->m_PreviewLock);
+            } else {
+                ::FillRect(hdc, &rc, hbr);
             }
+
+            ::DeleteObject(hbr);
 
             ::EndPaint(hwnd, &ps);
         }
