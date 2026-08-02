@@ -3,6 +3,7 @@
 #include "resource.h"
 
 #include <algorithm>
+#include <cstring>
 
 TVTest::CTVTestPlugin *CreatePluginClass();
 
@@ -16,6 +17,11 @@ constexpr int kStateWidth = 96;
 constexpr int kTimeCodeWidth = 60;
 constexpr int kButtonWidthFallback = 20;
 constexpr COLORREF kPowerOnColor = RGB(0x00, 0xAA, 0x00);
+constexpr wchar_t kPreviewWindowClassName[] = L"TvtTapePreviewWindow";
+constexpr int kPreviewWindowWidth = 320;
+constexpr int kPreviewWindowHeight = 180;
+constexpr UINT WM_TVTTAPE_PREVIEW_FRAME_READY = WM_APP + 1;
+constexpr WORD kInvalidPid = 0xFFFF;
 
 enum UiItemId {
     UI_ITEM_DEVICE = 1,
@@ -125,6 +131,17 @@ const wchar_t *GetFallbackLabel(int action, bool showPause)
         return showPause ? L"録画停止" : L"録画";
     default:
         return L"";
+    }
+}
+
+bool IsPreviewTransportState(CVcrDevice::TransportState state)
+{
+    switch (state) {
+    case CVcrDevice::TransportState::PlayFastestReverse:
+    case CVcrDevice::TransportState::PlayFastestForward:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -268,11 +285,22 @@ CTvtTape::CTvtTape()
     , m_TimeCodeText(L"--:--:--")
     , m_ZeroBitrateStartTick(0)
     , m_RecordStopTriggered(false)
+    , m_hwndPreview(nullptr)
+    , m_PreviewDecoderInitialized(false)
+    , m_PreviewDecoderErrorLogged(false)
+    , m_PreviewPmtPid(kInvalidPid)
+    , m_PreviewVideoPid(kInvalidPid)
+    , m_PreviewFrameWidth(0)
+    , m_PreviewFrameHeight(0)
+    , m_PreviewFrameRowBytes(0)
 {
+    ::InitializeCriticalSection(&m_PreviewLock);
+    m_PreviewDecoder.SetFrameCapture(this);
 }
 
 CTvtTape::~CTvtTape()
 {
+    ::DeleteCriticalSection(&m_PreviewLock);
 }
 
 bool CTvtTape::GetPluginInfo(TVTest::PluginInfo *pInfo)
@@ -303,6 +331,7 @@ bool CTvtTape::Initialize()
                 logged = true;
             }
         }
+        HandlePreviewTsData(pData, size);
     });
 
     LoadSettings();
@@ -339,6 +368,8 @@ bool CTvtTape::Finalize()
     if (g_TimerOwner == this)
         g_TimerOwner = nullptr;
 
+    DestroyPreviewWindow();
+    m_PreviewDecoder.Finalize();
     m_VcrDevice.Close();
     SaveSettings();
     return true;
@@ -368,6 +399,9 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
         }
         if (g_TimerOwner == this)
             g_TimerOwner = nullptr;
+        DestroyPreviewWindow();
+        m_PreviewDecoder.Close();
+        ResetPreviewStreamState();
         m_VcrDevice.Close();
         m_StateText = L"無効";
         m_TimeCodeText = L"--:--:--";
@@ -769,6 +803,7 @@ void CTvtTape::UpdateStatus()
         }
 
         m_TimeCodeText = L"--:--:--";
+        UpdatePreviewWindow();
         RedrawStatusItems();
         return;
     }
@@ -792,7 +827,387 @@ void CTvtTape::UpdateStatus()
         m_TimeCodeText = L"--:--:--";
     }
 
+    UpdatePreviewWindow();
     RedrawStatusItems();
+}
+
+void CTvtTape::UpdatePreviewWindow()
+{
+    if (!ShouldShowPreviewWindow()) {
+        if (m_hwndPreview)
+            ::ShowWindow(m_hwndPreview, SW_HIDE);
+        m_PreviewDecoder.Close();
+        ResetPreviewStreamState();
+        ClearPreviewFrame();
+        return;
+    }
+
+    EnsurePreviewWindow();
+    EnsurePreviewDecoder();
+    if (!m_hwndPreview)
+        return;
+
+    UpdatePreviewWindowPosition();
+    ::ShowWindow(m_hwndPreview, SW_SHOWNOACTIVATE);
+    ::InvalidateRect(m_hwndPreview, nullptr, TRUE);
+}
+
+void CTvtTape::EnsurePreviewWindow()
+{
+    if (m_hwndPreview)
+        return;
+
+    HMODULE hModule = nullptr;
+    if (!::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&CreatePluginClass),
+            &hModule)) {
+        return;
+    }
+
+    static bool classRegistered = false;
+    if (!classRegistered) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = PreviewWindowProc;
+        wc.hInstance = hModule;
+        wc.lpszClassName = kPreviewWindowClassName;
+        wc.hCursor = ::LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        if (!::RegisterClassW(&wc) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return;
+        classRegistered = true;
+    }
+
+    HWND hwndOwner = m_pApp ? m_pApp->GetAppWindow() : nullptr;
+    m_hwndPreview = ::CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        kPreviewWindowClassName,
+        L"TvtTape Preview",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        kPreviewWindowWidth,
+        kPreviewWindowHeight,
+        hwndOwner,
+        nullptr,
+        hModule,
+        this);
+}
+
+void CTvtTape::DestroyPreviewWindow()
+{
+    if (m_hwndPreview) {
+        ::DestroyWindow(m_hwndPreview);
+        m_hwndPreview = nullptr;
+    }
+}
+
+bool CTvtTape::ShouldShowPreviewWindow() const
+{
+    return m_VcrDevice.IsOpen() && IsPreviewTransportState(m_VcrDevice.GetTransportState());
+}
+
+bool CTvtTape::EnsurePreviewDecoder()
+{
+    if (m_PreviewDecoderInitialized)
+        return true;
+
+    if (!m_PreviewDecoder.Initialize()) {
+        if (!m_PreviewDecoderErrorLogged && m_pApp) {
+            m_pApp->AddLog(L"TVTestVideoDecoder.ax の初期化に失敗しました", TVTest::LOG_TYPE_WARNING);
+            m_PreviewDecoderErrorLogged = true;
+        }
+        return false;
+    }
+
+    if (!m_PreviewDecoder.Open(MAKEFOURCC('m', 'p', '2', 'v'))) {
+        if (!m_PreviewDecoderErrorLogged && m_pApp) {
+            m_pApp->AddLog(L"MPEG-2 プレビュー デコーダのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
+            m_PreviewDecoderErrorLogged = true;
+        }
+        return false;
+    }
+
+    m_PreviewDecoderInitialized = true;
+    return true;
+}
+
+void CTvtTape::UpdatePreviewWindowPosition()
+{
+    if (!m_hwndPreview)
+        return;
+
+    HWND hwndOwner = m_pApp ? m_pApp->GetAppWindow() : nullptr;
+    RECT ownerRect{};
+    if (hwndOwner && ::GetWindowRect(hwndOwner, &ownerRect)) {
+        const int x = ownerRect.right - kPreviewWindowWidth - 24;
+        const int y = ownerRect.bottom - kPreviewWindowHeight - 48;
+        ::SetWindowPos(
+            m_hwndPreview,
+            HWND_TOP,
+            x,
+            y,
+            kPreviewWindowWidth,
+            kPreviewWindowHeight,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        return;
+    }
+
+    ::SetWindowPos(
+        m_hwndPreview,
+        HWND_TOP,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        kPreviewWindowWidth,
+        kPreviewWindowHeight,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void CTvtTape::HandlePreviewTsData(const BYTE *pData, size_t dataSize)
+{
+    if (!ShouldShowPreviewWindow() || !EnsurePreviewDecoder() || !pData || dataSize < 188)
+        return;
+
+    for (size_t offset = 0; offset + 188 <= dataSize; offset += 188) {
+        const BYTE *pPacket = pData + offset;
+        if (pPacket[0] != 0x47)
+            continue;
+
+        const WORD pid = static_cast<WORD>(((pPacket[1] & 0x1F) << 8) | pPacket[2]);
+        const bool payloadUnitStart = (pPacket[1] & 0x40) != 0;
+        const BYTE adaptationFieldControl = (pPacket[3] >> 4) & 0x03;
+        size_t payloadOffset = 4;
+        if ((adaptationFieldControl & 0x02) != 0) {
+            payloadOffset += 1 + pPacket[4];
+        }
+        if ((adaptationFieldControl & 0x01) == 0 || payloadOffset >= 188)
+            continue;
+
+        const BYTE *pPayload = pPacket + payloadOffset;
+        const size_t payloadSize = 188 - payloadOffset;
+
+        if (pid == 0x0000) {
+            ParsePatPacket(pPayload, payloadSize);
+        } else if (m_PreviewPmtPid != kInvalidPid && pid == m_PreviewPmtPid) {
+            ParsePmtPacket(pPayload, payloadSize);
+        } else if (m_PreviewVideoPid != kInvalidPid && pid == m_PreviewVideoPid) {
+            FeedPreviewVideoPacket(pPayload, payloadSize, payloadUnitStart);
+        }
+    }
+}
+
+void CTvtTape::ResetPreviewStreamState()
+{
+    m_PreviewPmtPid = kInvalidPid;
+    m_PreviewVideoPid = kInvalidPid;
+    m_PreviewDecoderInitialized = false;
+}
+
+void CTvtTape::ClearPreviewFrame()
+{
+    ::EnterCriticalSection(&m_PreviewLock);
+    m_PreviewFrameBuffer.clear();
+    m_PreviewFrameWidth = 0;
+    m_PreviewFrameHeight = 0;
+    m_PreviewFrameRowBytes = 0;
+    ::LeaveCriticalSection(&m_PreviewLock);
+    if (m_hwndPreview)
+        ::InvalidateRect(m_hwndPreview, nullptr, TRUE);
+}
+
+bool CTvtTape::ParsePatPacket(const BYTE *pPayload, size_t payloadSize)
+{
+    if (!pPayload || payloadSize < 8)
+        return false;
+
+    const size_t pointerField = pPayload[0];
+    if (1 + pointerField + 8 > payloadSize)
+        return false;
+
+    const BYTE *pSection = pPayload + 1 + pointerField;
+    if (pSection[0] != 0x00)
+        return false;
+
+    const size_t sectionLength = static_cast<size_t>(((pSection[1] & 0x0F) << 8) | pSection[2]);
+    if (3 + sectionLength > payloadSize - 1 - pointerField || sectionLength < 9)
+        return false;
+
+    const BYTE *pProgram = pSection + 8;
+    const BYTE *pEnd = pSection + 3 + sectionLength - 4;
+    for (; pProgram + 4 <= pEnd; pProgram += 4) {
+        const WORD programNumber = static_cast<WORD>((pProgram[0] << 8) | pProgram[1]);
+        if (programNumber != 0) {
+            m_PreviewPmtPid = static_cast<WORD>(((pProgram[2] & 0x1F) << 8) | pProgram[3]);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool CTvtTape::ParsePmtPacket(const BYTE *pPayload, size_t payloadSize)
+{
+    if (!pPayload || payloadSize < 12)
+        return false;
+
+    const size_t pointerField = pPayload[0];
+    if (1 + pointerField + 12 > payloadSize)
+        return false;
+
+    const BYTE *pSection = pPayload + 1 + pointerField;
+    if (pSection[0] != 0x02)
+        return false;
+
+    const size_t sectionLength = static_cast<size_t>(((pSection[1] & 0x0F) << 8) | pSection[2]);
+    if (sectionLength < 13 || 3 + sectionLength > payloadSize - 1 - pointerField)
+        return false;
+
+    const size_t programInfoLength = static_cast<size_t>(((pSection[10] & 0x0F) << 8) | pSection[11]);
+    const BYTE *pStream = pSection + 12 + programInfoLength;
+    const BYTE *pEnd = pSection + 3 + sectionLength - 4;
+    for (; pStream + 5 <= pEnd; pStream += 5 + (((pStream[3] & 0x0F) << 8) | pStream[4])) {
+        const BYTE streamType = pStream[0];
+        if (streamType == 0x02) {
+            m_PreviewVideoPid = static_cast<WORD>(((pStream[1] & 0x1F) << 8) | pStream[2]);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void CTvtTape::FeedPreviewVideoPacket(const BYTE *pPayload, size_t payloadSize, bool payloadUnitStart)
+{
+    if (!pPayload || payloadSize == 0)
+        return;
+
+    size_t esOffset = 0;
+    if (payloadUnitStart) {
+        if (payloadSize < 9 || pPayload[0] != 0x00 || pPayload[1] != 0x00 || pPayload[2] != 0x01)
+            return;
+        esOffset = 9 + pPayload[8];
+        if (esOffset >= payloadSize)
+            return;
+    }
+
+    m_PreviewDecoder.InputStream(pPayload + esOffset, payloadSize - esOffset);
+}
+
+bool CTvtTape::OnFrame(const CVideoDecoder::FrameInfo &frame)
+{
+    const int rowBytes = (frame.Width * frame.BitsPerPixel + 7) / 8;
+    if (frame.Width <= 0 || frame.Height <= 0 || rowBytes <= 0)
+        return false;
+
+    ::EnterCriticalSection(&m_PreviewLock);
+    m_PreviewFrameBuffer.resize(static_cast<size_t>(rowBytes) * static_cast<size_t>(frame.Height));
+    m_PreviewFrameWidth = frame.Width;
+    m_PreviewFrameHeight = frame.Height;
+    m_PreviewFrameRowBytes = rowBytes;
+    for (int y = 0; y < frame.Height; ++y) {
+        std::memcpy(
+            m_PreviewFrameBuffer.data() + static_cast<size_t>(y) * rowBytes,
+            frame.Buffer + static_cast<size_t>(y) * frame.Pitch,
+            rowBytes);
+    }
+    ::LeaveCriticalSection(&m_PreviewLock);
+
+    if (m_hwndPreview)
+        ::PostMessageW(m_hwndPreview, WM_TVTTAPE_PREVIEW_FRAME_READY, 0, 0);
+    return true;
+}
+
+LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    auto *pThis = reinterpret_cast<CTvtTape *>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+    switch (uMsg) {
+    case WM_NCCREATE:
+        {
+            const auto *pCreate = reinterpret_cast<CREATESTRUCTW *>(lParam);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(pCreate->lpCreateParams));
+        }
+        return TRUE;
+
+    case WM_CLOSE:
+        ::ShowWindow(hwnd, SW_HIDE);
+        return 0;
+
+    case WM_TVTTAPE_PREVIEW_FRAME_READY:
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_DESTROY:
+        if (pThis && pThis->m_hwndPreview == hwnd)
+            pThis->m_hwndPreview = nullptr;
+        return 0;
+
+    case WM_PAINT:
+        {
+            PAINTSTRUCT ps{};
+            HDC hdc = ::BeginPaint(hwnd, &ps);
+
+            RECT rc{};
+            ::GetClientRect(hwnd, &rc);
+            HBRUSH hbr = ::CreateSolidBrush(RGB(0x10, 0x10, 0x10));
+            ::FillRect(hdc, &rc, hbr);
+            ::DeleteObject(hbr);
+
+            if (pThis) {
+                ::EnterCriticalSection(&pThis->m_PreviewLock);
+                if (!pThis->m_PreviewFrameBuffer.empty()
+                        && pThis->m_PreviewFrameWidth > 0
+                        && pThis->m_PreviewFrameHeight > 0
+                        && pThis->m_PreviewFrameRowBytes > 0) {
+                    BITMAPINFO bmi = {};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = pThis->m_PreviewFrameWidth;
+                    bmi.bmiHeader.biHeight = -pThis->m_PreviewFrameHeight;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 24;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+
+                    const int destWidth = rc.right - rc.left;
+                    const int destHeight = rc.bottom - rc.top;
+                    const int srcWidth = pThis->m_PreviewFrameWidth;
+                    const int srcHeight = pThis->m_PreviewFrameHeight;
+                    int drawWidth = destWidth;
+                    int drawHeight = destHeight;
+                    if (srcWidth > 0 && srcHeight > 0) {
+                        if (destWidth * srcHeight > destHeight * srcWidth) {
+                            drawWidth = destHeight * srcWidth / srcHeight;
+                        } else {
+                            drawHeight = destWidth * srcHeight / srcWidth;
+                        }
+                    }
+                    const int drawLeft = rc.left + (destWidth - drawWidth) / 2;
+                    const int drawTop = rc.top + (destHeight - drawHeight) / 2;
+
+                    ::SetStretchBltMode(hdc, HALFTONE);
+                    ::StretchDIBits(
+                        hdc,
+                        drawLeft,
+                        drawTop,
+                        drawWidth,
+                        drawHeight,
+                        0,
+                        0,
+                        srcWidth,
+                        srcHeight,
+                        pThis->m_PreviewFrameBuffer.data(),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY);
+                }
+                ::LeaveCriticalSection(&pThis->m_PreviewLock);
+            }
+
+            ::EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+
+    return ::DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
 void CTvtTape::MonitorRecordingBitrate()

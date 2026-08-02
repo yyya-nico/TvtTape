@@ -6,6 +6,7 @@
 
 #include "DrawUtil.h"
 #include "StatusView.h"
+#include "VideoDecoder.h"
 
 #define TVTEST_PLUGIN_VERSION TVTEST_PLUGIN_VERSION_(0,0,14)
 #include "TVTestPlugin.h"
@@ -13,7 +14,7 @@
 #include "PipeControl.h"
 #include "VcrDevice.h"
 
-class CTvtTape : public TVTest::CTVTestPlugin, public TVTest::CTVTestEventHandler
+class CTvtTape : public TVTest::CTVTestPlugin, public TVTest::CTVTestEventHandler, private CVideoDecoder::CFrameCapture
 {
 public:
     CTvtTape();
@@ -67,9 +68,24 @@ private:
     void SetStatusItemsVisible(bool visible);
     void RedrawStatusItems();
     void UpdateStatus();
+    void UpdatePreviewWindow();
+    void EnsurePreviewWindow();
+    void DestroyPreviewWindow();
+    bool EnsurePreviewDecoder();
+    bool ShouldShowPreviewWindow() const;
+    void UpdatePreviewWindowPosition();
+    void HandlePreviewTsData(const BYTE *pData, size_t dataSize);
+    void ResetPreviewStreamState();
+    void ClearPreviewFrame();
+    bool ParsePatPacket(const BYTE *pPayload, size_t payloadSize);
+    bool ParsePmtPacket(const BYTE *pPayload, size_t payloadSize);
+    void FeedPreviewVideoPacket(const BYTE *pPayload, size_t payloadSize, bool payloadUnitStart);
     void MonitorRecordingBitrate();
     bool ReopenDevice();
     int GetButtonWidth() const;
+    static LRESULT CALLBACK PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+
+    bool OnFrame(const CVideoDecoder::FrameInfo &frame) override;
 
     CVcrDevice m_VcrDevice;
     CPipeControl m_PipeControl;
@@ -91,4 +107,15 @@ private:
 
     ULONGLONG m_ZeroBitrateStartTick;
     bool m_RecordStopTriggered;
+    HWND m_hwndPreview;
+    CVideoDecoder m_PreviewDecoder;
+    bool m_PreviewDecoderInitialized;
+    bool m_PreviewDecoderErrorLogged;
+    WORD m_PreviewPmtPid;
+    WORD m_PreviewVideoPid;
+    std::vector<BYTE> m_PreviewFrameBuffer;
+    int m_PreviewFrameWidth;
+    int m_PreviewFrameHeight;
+    int m_PreviewFrameRowBytes;
+    CRITICAL_SECTION m_PreviewLock;
 };

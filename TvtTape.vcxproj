@@ -95,10 +95,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="DrawUtil.h" />
+    <ClInclude Include="ITVTestVideoDecoder.h" />
     <ClInclude Include="PipeControl.h" />
     <ClInclude Include="StatusView.h" />
     <ClInclude Include="TvtTape.h" />
     <ClInclude Include="VcrDevice.h" />
+    <ClInclude Include="VideoDecoder.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>
   <ItemGroup>
@@ -107,6 +109,7 @@
     <ClCompile Include="StatusView.cpp" />
     <ClCompile Include="TvtTape.cpp" />
     <ClCompile Include="VcrDevice.cpp" />
+    <ClCompile Include="VideoDecoder.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="TvtTape.rc" />
