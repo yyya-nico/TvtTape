@@ -288,6 +288,10 @@ CTvtTape::CTvtTape()
     , m_hwndPreview(nullptr)
     , m_PreviewDecoderInitialized(false)
     , m_PreviewDecoderErrorLogged(false)
+    , m_PreviewFrameReady(0)
+    , m_PreviewHoldUntilMainVideoPlayback(false)
+    , m_LastTransportState(CVcrDevice::TransportState::Unknown)
+    , m_MainVideoStreamArrived(0)
     , m_PreviewPmtPid(kInvalidPid)
     , m_PreviewVideoPid(kInvalidPid)
     , m_PreviewFrameWidth(0)
@@ -334,6 +338,10 @@ bool CTvtTape::Initialize()
         HandlePreviewTsData(pData, size);
     });
 
+    if (!m_pApp->SetVideoStreamCallback(VideoStreamCallback, this)) {
+        m_pApp->AddLog(L"映像ストリームコールバックの登録に失敗しました", TVTest::LOG_TYPE_WARNING);
+    }
+
     LoadSettings();
     InitializeStatusView();
     LoadButtonBitmap();
@@ -368,6 +376,8 @@ bool CTvtTape::Finalize()
     if (g_TimerOwner == this)
         g_TimerOwner = nullptr;
 
+    m_pApp->SetVideoStreamCallback(nullptr, nullptr);
+
     DestroyPreviewWindow();
     m_PreviewDecoder.Finalize();
     m_VcrDevice.Close();
@@ -380,6 +390,7 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
     SetStatusItemsVisible(fEnable);
 
     if (fEnable) {
+        m_pApp->SetVideoStreamCallback(VideoStreamCallback, this);
         LoadButtonBitmap();
         m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
         if (!m_VcrDevice.Open()) {
@@ -393,6 +404,7 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
                 m_pApp->AddLog(L"ステータス監視タイマーの開始に失敗しました", TVTest::LOG_TYPE_WARNING);
         }
     } else {
+        m_pApp->SetVideoStreamCallback(nullptr, nullptr);
         if (m_TimerID) {
             ::KillTimer(nullptr, m_TimerID);
             m_TimerID = 0;
@@ -402,6 +414,9 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
         DestroyPreviewWindow();
         m_PreviewDecoder.Close();
         ResetPreviewStreamState();
+        m_PreviewHoldUntilMainVideoPlayback = false;
+        m_LastTransportState = CVcrDevice::TransportState::Unknown;
+        ::InterlockedExchange(&m_MainVideoStreamArrived, 0);
         m_VcrDevice.Close();
         m_StateText = L"無効";
         m_TimeCodeText = L"--:--:--";
@@ -524,6 +539,18 @@ void CALLBACK CTvtTape::TimerProc(HWND, UINT, UINT_PTR idEvent, DWORD)
         if (pThis->m_VcrDevice.IsOpen())
             pThis->UpdateStatus();
     }
+}
+
+LRESULT CALLBACK CTvtTape::VideoStreamCallback(DWORD, const void *pData, SIZE_T Size, void *pClientData)
+{
+    auto *pThis = static_cast<CTvtTape *>(pClientData);
+    if (!pThis || !pData || Size == 0)
+        return 0;
+
+    if (pThis->m_VcrDevice.GetTransportState() == CVcrDevice::TransportState::Play)
+        ::InterlockedExchange(&pThis->m_MainVideoStreamArrived, 1);
+
+    return 0;
 }
 
 void CTvtTape::LoadSettings()
@@ -803,12 +830,19 @@ void CTvtTape::UpdateStatus()
         }
 
         m_TimeCodeText = L"--:--:--";
+        m_PreviewHoldUntilMainVideoPlayback = false;
+        m_LastTransportState = CVcrDevice::TransportState::Unknown;
+        ::InterlockedExchange(&m_MainVideoStreamArrived, 0);
         UpdatePreviewWindow();
         RedrawStatusItems();
         return;
     }
 
+    const CVcrDevice::TransportState previousState = m_LastTransportState;
     m_VcrDevice.UpdateTransportState();
+    const CVcrDevice::TransportState currentState = m_VcrDevice.GetTransportState();
+    HandlePreviewTransportTransition(previousState, currentState);
+    m_LastTransportState = currentState;
     m_StateText = m_VcrDevice.GetTransportStateText();
 
     long hour = 0;
@@ -831,14 +865,55 @@ void CTvtTape::UpdateStatus()
     RedrawStatusItems();
 }
 
+void CTvtTape::HandlePreviewTransportTransition(
+    CVcrDevice::TransportState previousState,
+    CVcrDevice::TransportState currentState)
+{
+    if (IsPreviewTransportState(currentState)) {
+        m_PreviewHoldUntilMainVideoPlayback = false;
+        ::InterlockedExchange(&m_MainVideoStreamArrived, 0);
+        return;
+    }
+
+    if (IsPreviewTransportState(previousState)
+            && currentState == CVcrDevice::TransportState::Play
+            && ::InterlockedCompareExchange(&m_PreviewFrameReady, 0, 0) != 0) {
+        m_PreviewHoldUntilMainVideoPlayback = true;
+        ::InterlockedExchange(&m_MainVideoStreamArrived, 0);
+        return;
+    }
+
+    if (currentState != CVcrDevice::TransportState::Play)
+        m_PreviewHoldUntilMainVideoPlayback = false;
+}
+
 void CTvtTape::UpdatePreviewWindow()
 {
-    if (!ShouldShowPreviewWindow()) {
+    const CVcrDevice::TransportState currentState = m_VcrDevice.GetTransportState();
+    const bool previewTransport = m_VcrDevice.IsOpen() && IsPreviewTransportState(currentState);
+
+    if (m_PreviewHoldUntilMainVideoPlayback
+            && currentState == CVcrDevice::TransportState::Play
+            && ::InterlockedCompareExchange(&m_MainVideoStreamArrived, 0, 1) == 1) {
+        m_PreviewHoldUntilMainVideoPlayback = false;
+    }
+
+    const bool keepVisible = m_PreviewHoldUntilMainVideoPlayback;
+    const bool hasPreviewFrame = ::InterlockedCompareExchange(&m_PreviewFrameReady, 0, 0) != 0;
+    const bool shouldDisplayPreview = previewTransport ? hasPreviewFrame : keepVisible;
+
+    if (!previewTransport && !keepVisible) {
         if (m_hwndPreview)
             ::ShowWindow(m_hwndPreview, SW_HIDE);
         m_PreviewDecoder.Close();
         ResetPreviewStreamState();
         ClearPreviewFrame();
+        return;
+    }
+
+    if (!shouldDisplayPreview) {
+        if (m_hwndPreview)
+            ::ShowWindow(m_hwndPreview, SW_HIDE);
         return;
     }
 
@@ -1001,6 +1076,7 @@ void CTvtTape::ResetPreviewStreamState()
     m_PreviewPmtPid = kInvalidPid;
     m_PreviewVideoPid = kInvalidPid;
     m_PreviewDecoderInitialized = false;
+    ::InterlockedExchange(&m_PreviewFrameReady, 0);
 }
 
 void CTvtTape::ClearPreviewFrame()
@@ -1111,6 +1187,8 @@ bool CTvtTape::OnFrame(const CVideoDecoder::FrameInfo &frame)
             rowBytes);
     }
     ::LeaveCriticalSection(&m_PreviewLock);
+
+    ::InterlockedExchange(&m_PreviewFrameReady, 1);
 
     if (m_hwndPreview)
         ::PostMessageW(m_hwndPreview, WM_TVTTAPE_PREVIEW_FRAME_READY, 0, 0);

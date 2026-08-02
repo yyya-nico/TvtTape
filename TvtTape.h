@@ -54,6 +54,7 @@ private:
 
     static LRESULT CALLBACK EventCallback(UINT Event, LPARAM lParam1, LPARAM lParam2, void *pClientData);
     static void CALLBACK TimerProc(HWND, UINT, UINT_PTR idEvent, DWORD);
+    static LRESULT CALLBACK VideoStreamCallback(DWORD Format, const void *pData, SIZE_T Size, void *pClientData);
 
     void LoadSettings();
     void SaveSettings() const;
@@ -68,6 +69,7 @@ private:
     void SetStatusItemsVisible(bool visible);
     void RedrawStatusItems();
     void UpdateStatus();
+    void HandlePreviewTransportTransition(CVcrDevice::TransportState previousState, CVcrDevice::TransportState currentState);
     void UpdatePreviewWindow();
     void EnsurePreviewWindow();
     void DestroyPreviewWindow();
@@ -111,6 +113,10 @@ private:
     CVideoDecoder m_PreviewDecoder;
     bool m_PreviewDecoderInitialized;
     bool m_PreviewDecoderErrorLogged;
+    volatile LONG m_PreviewFrameReady;
+    bool m_PreviewHoldUntilMainVideoPlayback;
+    CVcrDevice::TransportState m_LastTransportState;
+    volatile LONG m_MainVideoStreamArrived;
     WORD m_PreviewPmtPid;
     WORD m_PreviewVideoPid;
     std::vector<BYTE> m_PreviewFrameBuffer;
