@@ -1269,8 +1269,9 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                         aspectY /= gcdAspect;
                     }
 
-                    const long long displayWidth = static_cast<long long>(srcWidth) * static_cast<long long>(aspectX);
-                    const long long displayHeight = static_cast<long long>(srcHeight) * static_cast<long long>(aspectY);
+                    // Treat decoder aspect as DAR (display aspect ratio), not PAR.
+                    const long long displayWidth = static_cast<long long>(aspectX);
+                    const long long displayHeight = static_cast<long long>(aspectY);
                     int drawWidth = destWidth;
                     int drawHeight = destHeight;
                     if (displayWidth > 0 && displayHeight > 0) {
