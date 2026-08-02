@@ -1018,7 +1018,7 @@ void CTvtTape::UpdatePreviewWindowPosition()
     HWND hwndOwner = m_pApp ? m_pApp->GetAppWindow() : nullptr;
     RECT ownerRect{};
     if (hwndOwner && ::GetWindowRect(hwndOwner, &ownerRect)) {
-        const int x = ownerRect.right - kPreviewWindowWidth - 24;
+        const int x = ownerRect.left + 24;
         const int y = ownerRect.bottom - kPreviewWindowHeight - 48;
         ::SetWindowPos(
             m_hwndPreview,
