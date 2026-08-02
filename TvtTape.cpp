@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <numeric>
 
 TVTest::CTVTestPlugin *CreatePluginClass();
 
@@ -296,6 +297,8 @@ CTvtTape::CTvtTape()
     , m_PreviewVideoPid(kInvalidPid)
     , m_PreviewFrameWidth(0)
     , m_PreviewFrameHeight(0)
+    , m_PreviewFrameAspectX(1)
+    , m_PreviewFrameAspectY(1)
     , m_PreviewFrameRowBytes(0)
 {
     ::InitializeCriticalSection(&m_PreviewLock);
@@ -1085,6 +1088,8 @@ void CTvtTape::ClearPreviewFrame()
     m_PreviewFrameBuffer.clear();
     m_PreviewFrameWidth = 0;
     m_PreviewFrameHeight = 0;
+    m_PreviewFrameAspectX = 1;
+    m_PreviewFrameAspectY = 1;
     m_PreviewFrameRowBytes = 0;
     ::LeaveCriticalSection(&m_PreviewLock);
     if (m_hwndPreview)
@@ -1179,6 +1184,8 @@ bool CTvtTape::OnFrame(const CVideoDecoder::FrameInfo &frame)
     m_PreviewFrameBuffer.resize(static_cast<size_t>(rowBytes) * static_cast<size_t>(frame.Height));
     m_PreviewFrameWidth = frame.Width;
     m_PreviewFrameHeight = frame.Height;
+    m_PreviewFrameAspectX = frame.AspectRatioX > 0 ? frame.AspectRatioX : 1;
+    m_PreviewFrameAspectY = frame.AspectRatioY > 0 ? frame.AspectRatioY : 1;
     m_PreviewFrameRowBytes = rowBytes;
     for (int y = 0; y < frame.Height; ++y) {
         std::memcpy(
@@ -1249,13 +1256,28 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                     const int destHeight = rc.bottom - rc.top;
                     const int srcWidth = pThis->m_PreviewFrameWidth;
                     const int srcHeight = pThis->m_PreviewFrameHeight;
+                    int aspectX = pThis->m_PreviewFrameAspectX;
+                    int aspectY = pThis->m_PreviewFrameAspectY;
+                    if (aspectX <= 0)
+                        aspectX = 1;
+                    if (aspectY <= 0)
+                        aspectY = 1;
+
+                    const int gcdAspect = std::gcd(aspectX, aspectY);
+                    if (gcdAspect > 1) {
+                        aspectX /= gcdAspect;
+                        aspectY /= gcdAspect;
+                    }
+
+                    const long long displayWidth = static_cast<long long>(srcWidth) * static_cast<long long>(aspectX);
+                    const long long displayHeight = static_cast<long long>(srcHeight) * static_cast<long long>(aspectY);
                     int drawWidth = destWidth;
                     int drawHeight = destHeight;
-                    if (srcWidth > 0 && srcHeight > 0) {
-                        if (destWidth * srcHeight > destHeight * srcWidth) {
-                            drawWidth = destHeight * srcWidth / srcHeight;
+                    if (displayWidth > 0 && displayHeight > 0) {
+                        if (static_cast<long long>(destWidth) * displayHeight > static_cast<long long>(destHeight) * displayWidth) {
+                            drawWidth = static_cast<int>(static_cast<long long>(destHeight) * displayWidth / displayHeight);
                         } else {
-                            drawHeight = destWidth * srcHeight / srcWidth;
+                            drawHeight = static_cast<int>(static_cast<long long>(destWidth) * displayHeight / displayWidth);
                         }
                     }
                     const int drawLeft = rc.left + (destWidth - drawWidth) / 2;

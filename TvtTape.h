@@ -122,6 +122,8 @@ private:
     std::vector<BYTE> m_PreviewFrameBuffer;
     int m_PreviewFrameWidth;
     int m_PreviewFrameHeight;
+    int m_PreviewFrameAspectX;
+    int m_PreviewFrameAspectY;
     int m_PreviewFrameRowBytes;
     CRITICAL_SECTION m_PreviewLock;
 };
