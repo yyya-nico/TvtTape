@@ -18,8 +18,8 @@ constexpr int kTimeCodeWidth = 60;
 constexpr int kButtonWidthFallback = 20;
 constexpr COLORREF kPowerOnColor = RGB(0x00, 0xAA, 0x00);
 constexpr wchar_t kPreviewWindowClassName[] = L"TvtTapePreviewWindow";
-constexpr int kPreviewWindowWidth = 320;
-constexpr int kPreviewWindowHeight = 180;
+constexpr int kPreviewWindowWidth = 800;
+constexpr int kPreviewWindowHeight = 480;
 constexpr UINT WM_TVTTAPE_PREVIEW_FRAME_READY = WM_APP + 1;
 constexpr WORD kInvalidPid = 0xFFFF;
 
