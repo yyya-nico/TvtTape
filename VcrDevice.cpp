@@ -355,6 +355,9 @@ bool CVcrDevice::UpdateTransportState()
     case ED_MODE_RECORD:
         m_TransportState = TransportState::Record;
         break;
+    case 0:
+        m_TransportState = TransportState::Unset;
+        break;
     default:
         m_TransportState = TransportState::Unknown;
         break;
@@ -387,6 +390,8 @@ const wchar_t *CVcrDevice::GetTransportStateText() const
         return L"早送り再生";
     case TransportState::Record:
         return L"録画";
+    case TransportState::Unset:
+        return L"";
     default:
         return L"不明";
     }

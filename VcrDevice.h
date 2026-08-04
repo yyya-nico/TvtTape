@@ -18,6 +18,7 @@ public:
         PlayFastestReverse,
         PlayFastestForward,
         Record,
+        Unset,
         Unknown,
     };
 
