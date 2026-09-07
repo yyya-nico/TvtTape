@@ -76,6 +76,9 @@ private:
     bool EnsurePreviewDecoder();
     bool ShouldShowPreviewWindow() const;
     void UpdatePreviewWindowPosition();
+    HWND FindPreviewContainer() const;
+    static LRESULT CALLBACK PreviewContainerProc(HWND hwnd, UINT message, WPARAM wParam,
+        LPARAM lParam, UINT_PTR subclassId, DWORD_PTR data);
     void HandlePreviewTsData(const BYTE *pData, size_t dataSize);
     void ResetPreviewStreamState();
     void ClearPreviewFrame();

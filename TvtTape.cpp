@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cstring>
 #include <numeric>
+#include <commctrl.h>
+
+#pragma comment(lib, "comctl32.lib")
 
 TVTest::CTVTestPlugin *CreatePluginClass();
 
@@ -19,8 +22,6 @@ constexpr int kTimeCodeWidth = 60;
 constexpr int kButtonWidthFallback = 20;
 constexpr COLORREF kPowerOnColor = RGB(0x00, 0xAA, 0x00);
 constexpr wchar_t kPreviewWindowClassName[] = L"TvtTapePreviewWindow";
-constexpr int kPreviewWindowWidth = 800;
-constexpr int kPreviewWindowHeight = 480;
 constexpr UINT WM_TVTTAPE_PREVIEW_FRAME_READY = WM_APP + 1;
 constexpr WORD kInvalidPid = 0xFFFF;
 
@@ -926,7 +927,6 @@ void CTvtTape::UpdatePreviewWindow()
         return;
 
     UpdatePreviewWindowPosition();
-    ::ShowWindow(m_hwndPreview, SW_SHOWNOACTIVATE);
     ::InvalidateRect(m_hwndPreview, nullptr, FALSE);
 }
 
@@ -956,25 +956,31 @@ void CTvtTape::EnsurePreviewWindow()
         classRegistered = true;
     }
 
-    HWND hwndOwner = m_pApp ? m_pApp->GetAppWindow() : nullptr;
+    HWND hwndParent = FindPreviewContainer();
+    if (!hwndParent)
+        return;
     m_hwndPreview = ::CreateWindowExW(
-        WS_EX_TOOLWINDOW,
+        WS_EX_NOACTIVATE | WS_EX_LAYERED,
         kPreviewWindowClassName,
         L"TvtTape Preview",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        kPreviewWindowWidth,
-        kPreviewWindowHeight,
-        hwndOwner,
+        WS_CHILD,
+        0, 0, 0, 0,
+        hwndParent,
         nullptr,
         hModule,
         this);
+    if (m_hwndPreview) {
+        ::SetLayeredWindowAttributes(m_hwndPreview, 0, 255, LWA_ALPHA);
+        ::SetWindowSubclass(hwndParent, PreviewContainerProc,
+            reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this));
+    }
 }
 
 void CTvtTape::DestroyPreviewWindow()
 {
     if (m_hwndPreview) {
+        ::RemoveWindowSubclass(::GetParent(m_hwndPreview), PreviewContainerProc,
+            reinterpret_cast<UINT_PTR>(this));
         ::DestroyWindow(m_hwndPreview);
         m_hwndPreview = nullptr;
     }
@@ -1010,34 +1016,81 @@ bool CTvtTape::EnsurePreviewDecoder()
     return true;
 }
 
+HWND CTvtTape::FindPreviewContainer() const
+{
+    if (!m_pApp)
+        return nullptr;
+    TVTest::HostInfo info{};
+    std::wstring appName = L"TVTest";
+    if (m_pApp->GetHostInfo(&info) && info.pszAppName)
+        appName = info.pszAppName;
+    struct Search {
+        std::wstring className;
+        HWND found = nullptr;
+    } search{ appName + L" Video Container" };
+    // Fullscreen uses a separate top-level window on the host UI thread.
+    ::EnumThreadWindows(::GetWindowThreadProcessId(m_pApp->GetAppWindow(), nullptr),
+        [](HWND root, LPARAM param) -> BOOL {
+            auto *search = reinterpret_cast<Search *>(param);
+            if (::IsWindowVisible(root)) {
+                ::EnumChildWindows(root, [](HWND child, LPARAM param) -> BOOL {
+                    auto *search = reinterpret_cast<Search *>(param);
+                    wchar_t name[256]{};
+                    ::GetClassNameW(child, name, _countof(name));
+                    if (search->className == name && ::IsWindowVisible(child)) {
+                        search->found = child;
+                        return FALSE;
+                    }
+                    return TRUE;
+                }, param);
+            }
+            return search->found ? FALSE : TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
+LRESULT CALLBACK CTvtTape::PreviewContainerProc(HWND hwnd, UINT message, WPARAM wParam,
+    LPARAM lParam, UINT_PTR subclassId, DWORD_PTR data)
+{
+    auto *self = reinterpret_cast<CTvtTape *>(data);
+    const LRESULT result = ::DefSubclassProc(hwnd, message, wParam, lParam);
+    if (message == WM_NCDESTROY) {
+        ::RemoveWindowSubclass(hwnd, PreviewContainerProc, subclassId);
+    } else if (message == WM_SIZE || message == WM_WINDOWPOSCHANGED) {
+        if (self->m_hwndPreview && ::GetParent(self->m_hwndPreview) == hwnd) {
+            RECT rect{};
+            ::GetClientRect(hwnd, &rect);
+            ::SetWindowPos(self->m_hwndPreview, HWND_TOP, 0, 0,
+                rect.right, rect.bottom, SWP_NOACTIVATE);
+            ::InvalidateRect(self->m_hwndPreview, nullptr, FALSE);
+        }
+    }
+    return result;
+}
+
 void CTvtTape::UpdatePreviewWindowPosition()
 {
     if (!m_hwndPreview)
         return;
-
-    HWND hwndOwner = m_pApp ? m_pApp->GetAppWindow() : nullptr;
-    RECT ownerRect{};
-    if (hwndOwner && ::GetWindowRect(hwndOwner, &ownerRect)) {
-        const int x = ownerRect.left + 24;
-        const int y = ownerRect.bottom - kPreviewWindowHeight - 48;
-        ::SetWindowPos(
-            m_hwndPreview,
-            HWND_TOP,
-            x,
-            y,
-            kPreviewWindowWidth,
-            kPreviewWindowHeight,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    HWND parent = FindPreviewContainer();
+    if (!parent) {
+        ::ShowWindow(m_hwndPreview, SW_HIDE);
         return;
     }
-
-    ::SetWindowPos(
-        m_hwndPreview,
-        HWND_TOP,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        kPreviewWindowWidth,
-        kPreviewWindowHeight,
+    HWND oldParent = ::GetParent(m_hwndPreview);
+    if (oldParent != parent) {
+        ::SetLastError(ERROR_SUCCESS);
+        if (!::SetParent(m_hwndPreview, parent) && ::GetLastError() != ERROR_SUCCESS) {
+            ::ShowWindow(m_hwndPreview, SW_HIDE);
+            return;
+        }
+        ::RemoveWindowSubclass(oldParent, PreviewContainerProc, reinterpret_cast<UINT_PTR>(this));
+        ::SetWindowSubclass(parent, PreviewContainerProc,
+            reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this));
+    }
+    RECT rect{};
+    ::GetClientRect(parent, &rect);
+    ::SetWindowPos(m_hwndPreview, HWND_TOP, 0, 0, rect.right, rect.bottom,
         SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
@@ -1214,6 +1267,14 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
         }
         return TRUE;
 
+    case WM_NCHITTEST:
+        // Keep TVTest mouse commands (context menu, double-click, wheel) accessible.
+        return HTTRANSPARENT;
+
+    case WM_SIZE:
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
     case WM_CLOSE:
         ::ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -1227,8 +1288,11 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
         return 1;
 
     case WM_DESTROY:
-        if (pThis && pThis->m_hwndPreview == hwnd)
+        if (pThis && pThis->m_hwndPreview == hwnd) {
+            ::RemoveWindowSubclass(::GetParent(hwnd), PreviewContainerProc,
+                reinterpret_cast<UINT_PTR>(pThis));
             pThis->m_hwndPreview = nullptr;
+        }
         return 0;
 
     case WM_PAINT:
@@ -1238,7 +1302,7 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
 
             RECT rc{};
             ::GetClientRect(hwnd, &rc);
-            HBRUSH hbr = ::CreateSolidBrush(RGB(0x10, 0x10, 0x10));
+            HBRUSH hbr = ::CreateSolidBrush(RGB(0, 0, 0));
 
             if (pThis) {
                 ::EnterCriticalSection(&pThis->m_PreviewLock);
