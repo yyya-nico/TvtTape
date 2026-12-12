@@ -409,11 +409,16 @@ const wchar_t *CVcrDevice::GetTransportStateText() const
 
 bool CVcrDevice::GetTimeCode(long *pHour, long *pMinute, long *pSecond, long *pFrame, bool *isNegative)
 {
-    if (!m_pSourceFilter || !pHour || !pMinute || !pSecond || !pFrame || !isNegative)
+    return ReadTimeCode(m_pSourceFilter, pHour, pMinute, pSecond, pFrame, isNegative);
+}
+
+bool CVcrDevice::ReadTimeCode(IBaseFilter *pFilter, long *pHour, long *pMinute, long *pSecond, long *pFrame, bool *isNegative)
+{
+    if (!pFilter || !pHour || !pMinute || !pSecond || !pFrame || !isNegative)
         return false;
 
     IAMTimecodeReader *pReader = nullptr;
-    if (SUCCEEDED(m_pSourceFilter->QueryInterface(IID_IAMTimecodeReader, reinterpret_cast<void **>(&pReader))) && pReader) {
+    if (SUCCEEDED(pFilter->QueryInterface(IID_IAMTimecodeReader, reinterpret_cast<void **>(&pReader))) && pReader) {
         const long readModes[] = {
             ED_DEVCAP_RTC_READ,
             ED_DEVCAP_TIMECODE_READ,
@@ -436,7 +441,7 @@ bool CVcrDevice::GetTimeCode(long *pHour, long *pMinute, long *pSecond, long *pF
     }
 
     IAMExtTransport *pTransport = nullptr;
-    if (FAILED(m_pSourceFilter->QueryInterface(IID_IAMExtTransport, reinterpret_cast<void **>(&pTransport))) || !pTransport)
+    if (FAILED(pFilter->QueryInterface(IID_IAMExtTransport, reinterpret_cast<void **>(&pTransport))) || !pTransport)
         return false;
 
     pTransport->SetTransportBasicParameters(

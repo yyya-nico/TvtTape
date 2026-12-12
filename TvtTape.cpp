@@ -1717,9 +1717,14 @@ void CTvtTape::StartTapeWrite()
     // デッキのフィルタを取り込み用のグラフから外す
     m_VcrDevice.Close();
     m_PipeControl.Purge();
+    m_PipeControl.SetPaused(false);
     UpdatePreviewWindow();
 
-    if (!m_TapeWriteJob.Begin(m_SelectedDeviceIndex, path)) {
+    // 書き込む内容を TVTest でも再生する
+    m_PipeMonitor.Start(&m_PipeControl);
+    const auto monitor = [this](const uint8_t *pData, size_t size) { m_PipeMonitor.Push(pData, size); };
+    if (!m_TapeWriteJob.Begin(m_SelectedDeviceIndex, path, monitor)) {
+        m_PipeMonitor.Stop();
         m_pApp->AddLog(L"テープへの書き込みを開始できません", TVTest::LOG_TYPE_ERROR);
         m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
         m_VcrDevice.Open();
@@ -1753,6 +1758,8 @@ void CTvtTape::StopTapeWrite()
 
     m_TapeWriteJob.Cancel();
     m_TapeWriteJob.Finish();
+    m_PipeMonitor.Stop();
+    m_PipeControl.Purge();
     m_pApp->AddLog(L"テープへの書き込みを中止しました", TVTest::LOG_TYPE_WARNING);
 }
 
@@ -1765,6 +1772,8 @@ void CTvtTape::PollTapeWrite()
 
     const bool canceled = m_TapeWriteJob.IsCanceled();
     const std::wstring error = m_TapeWriteJob.Finish();
+    m_PipeMonitor.Stop();
+    m_PipeControl.Purge();
 
     m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
     if (!m_VcrDevice.Open())
@@ -1799,7 +1808,7 @@ void CTvtTape::UpdateTapeWriteStatus()
         swprintf_s(text, L"書込中 %d%%", m_TapeWriteJob.GetPercent());
         m_StateText = text;
     }
-    m_TimeCodeText = L"--:--:--";
+    m_TimeCodeText = m_TapeWriteJob.GetTimeCodeText();
     RedrawStatusItems();
 }
 

@@ -97,6 +97,7 @@
     <ClInclude Include="DrawUtil.h" />
     <ClInclude Include="ITVTestVideoDecoder.h" />
     <ClInclude Include="PipeControl.h" />
+    <ClInclude Include="PipeMonitor.h" />
     <ClInclude Include="SourcePacketizer.h" />
     <ClInclude Include="StatusView.h" />
     <ClInclude Include="TapeWriter.h" />
@@ -109,6 +110,7 @@
   <ItemGroup>
     <ClCompile Include="DrawUtil.cpp" />
     <ClCompile Include="PipeControl.cpp" />
+    <ClCompile Include="PipeMonitor.cpp" />
     <ClCompile Include="SourcePacketizer.cpp" />
     <ClCompile Include="StatusView.cpp" />
     <ClCompile Include="TapeWriter.cpp" />

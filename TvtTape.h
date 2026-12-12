@@ -12,6 +12,7 @@
 #include "TVTestPlugin.h"
 
 #include "PipeControl.h"
+#include "PipeMonitor.h"
 #include "TapeWriteJob.h"
 #include "VcrDevice.h"
 
@@ -101,6 +102,7 @@ private:
     bool OnFrame(const CVideoDecoder::FrameInfo &frame) override;
 
     CVcrDevice m_VcrDevice;
+    CPipeMonitor m_PipeMonitor;  // m_TapeWriteJob より後に壊す
     CTapeWriteJob m_TapeWriteJob;
     bool m_TapeWriteDialog;
     CPipeControl m_PipeControl;

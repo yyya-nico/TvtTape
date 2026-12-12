@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <dshow.h>
+#include <functional>
 #include <string>
 
 class CTsFileSourceFilter;
@@ -24,7 +25,12 @@ public:
 
     // 送り出しを始めてからデッキに録画を指示する。録画開始を待つので13秒ほどかかる。
     // hCancel がシグナル状態になると待つのをやめて false を返す(エラーは設定しない)。
-    bool Start(HANDLE hCancel = nullptr);
+    // onWait は録画開始を待つ間、繰り返し呼ぶ。
+    bool Start(HANDLE hCancel = nullptr, const std::function<void()> &onWait = {});
+
+    // デッキへ送った本編を188バイトのTSで受け取る。Open の後、Start の前に設定する。
+    // 送り出しのスレッドから呼ぶので、待たせないこと。
+    void SetMonitor(std::function<void(const uint8_t *, size_t)> monitor);
 
     // 録画中のデッキが、テープの終端や本体の操作で録画をやめたら true。1秒ほどの間隔で呼ぶこと。
     // true の後の Close は、デッキを操作しない(終端での自動巻き戻しを止めないため)。

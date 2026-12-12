@@ -279,6 +279,8 @@ public:
 
     // true の間はファイルの先頭部分を繰り返し送り、false にすると先頭から全体を送る
     void SetPreroll(bool preroll) { m_Preroll = preroll; }
+    // スレッドを開始する前に設定する
+    void SetMonitor(std::function<void(const uint8_t *, size_t)> monitor) { m_Monitor = std::move(monitor); }
     bool IsFinished() const { return m_Finished; }
     HRESULT GetResult() const { return m_Result; }
     double GetProgress() const
@@ -618,7 +620,7 @@ private:
         uint64_t pushed = 0;  // packetizer に渡したパケット数
 
         CSourcePacketizer packetizer;
-        std::vector<uint8_t> input, output;
+        std::vector<uint8_t> input, output, monitored;
         size_t stride = 0;  // 188、または先頭4バイト付きの192
         bool delivered = false;
         bool preroll = m_Preroll;
@@ -691,6 +693,16 @@ private:
             while (hr == S_OK && output.size() - sent >= (endOfFile ? 1u : static_cast<size_t>(chunkSize))) {
                 const long size = static_cast<long>((std::min)(output.size() - sent, static_cast<size_t>(chunkSize)));
                 hr = Deliver(output.data() + sent, size);
+                if (hr == S_OK && !preroll && m_Monitor) {
+                    // 先頭の4バイトを外して188バイトに戻す
+                    monitored.clear();
+                    for (size_t i = sent; i + CSourcePacketizer::SOURCE_PACKET_SIZE <= sent + size;
+                         i += CSourcePacketizer::SOURCE_PACKET_SIZE) {
+                        const uint8_t *p = output.data() + i + 4;
+                        monitored.insert(monitored.end(), p, p + CSourcePacketizer::TS_PACKET_SIZE);
+                    }
+                    m_Monitor(monitored.data(), monitored.size());
+                }
                 sent += size;
                 delivered = true;
             }
@@ -745,6 +757,7 @@ private:
     LONGLONG m_FileSize;
     std::atomic<LONGLONG> m_ReadBytes;
     std::atomic<bool> m_Preroll;
+    std::function<void(const uint8_t *, size_t)> m_Monitor;
     std::atomic<bool> m_Finished;
     std::atomic<HRESULT> m_Result;
     std::thread m_Thread;
@@ -805,16 +818,28 @@ bool CTapeWriter::Open(IBaseFilter *pSink, const wchar_t *path)
 }
 
 // hCancel がシグナル状態になったら false
-static bool Wait(DWORD ms, HANDLE hCancel)
+static bool Wait(DWORD ms, HANDLE hCancel, const std::function<void()> &onWait)
 {
-    if (!hCancel) {
-        ::Sleep(ms);
-        return true;
+    while (ms > 0) {
+        const DWORD step = ms < 500 ? ms : 500;
+        if (!hCancel)
+            ::Sleep(step);
+        else if (::WaitForSingleObject(hCancel, step) != WAIT_TIMEOUT)
+            return false;
+        if (onWait)
+            onWait();
+        ms -= step;
     }
-    return ::WaitForSingleObject(hCancel, ms) == WAIT_TIMEOUT;
+    return true;
 }
 
-bool CTapeWriter::Start(HANDLE hCancel)
+void CTapeWriter::SetMonitor(std::function<void(const uint8_t *, size_t)> monitor)
+{
+    if (m_pSource)
+        m_pSource->SetMonitor(std::move(monitor));
+}
+
+bool CTapeWriter::Start(HANDLE hCancel, const std::function<void()> &onWait)
 {
     if (!m_pSink)
         return Fail(L"接続されていません", E_UNEXPECTED);
@@ -826,7 +851,7 @@ bool CTapeWriter::Start(HANDLE hCancel)
     const HRESULT hr = m_pMediaControl->Run();
     if (FAILED(hr))
         return Fail(L"送り出しを開始できません", hr);
-    if (!Wait(SIGNAL_WAIT_MS, hCancel))
+    if (!Wait(SIGNAL_WAIT_MS, hCancel, onWait))
         return false;
     if (m_pTransport) {
         if (!SetTransportMode(ED_MODE_RECORD))
@@ -834,7 +859,7 @@ bool CTapeWriter::Start(HANDLE hCancel)
         m_Recording = true;
         m_NotRecordingCount = 0;
     }
-    if (!Wait(RECORD_WAIT_MS, hCancel))
+    if (!Wait(RECORD_WAIT_MS, hCancel, onWait))
         return false;
     m_pSource->SetPreroll(false);
     return true;

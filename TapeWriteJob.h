@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -13,7 +15,9 @@ public:
     CTapeWriteJob();
     ~CTapeWriteJob();
 
-    bool Begin(int deviceIndex, const std::wstring &path);
+    // monitor はデッキへ送った本編のTSを受け取る(送り出しのスレッドから呼ぶ)
+    bool Begin(int deviceIndex, const std::wstring &path,
+        std::function<void(const uint8_t *, size_t)> monitor = {});
     void Cancel();               // 中止を指示する(終了は待たない)
     std::wstring Finish();       // 終了を待つ。戻り値はエラー内容(成功・中止なら空)
 
@@ -23,6 +27,7 @@ public:
     bool IsCanceled() const;
     bool IsDeckStopped() const { return m_DeckStopped; }  // デッキが先に録画をやめた
     int GetPercent() const { return m_Percent; }
+    std::wstring GetTimeCodeText() const;
 
 private:
     void Run(int deviceIndex, const std::wstring &path);
@@ -34,4 +39,7 @@ private:
     std::atomic<bool> m_DeckStopped;
     std::atomic<int> m_Percent;
     std::wstring m_Error;        // Finish で join した後に読む
+    std::function<void(const uint8_t *, size_t)> m_Monitor;
+    mutable std::mutex m_TimeCodeMutex;
+    std::wstring m_TimeCodeText;
 };

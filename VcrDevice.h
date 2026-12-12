@@ -53,6 +53,8 @@ public:
     const wchar_t *GetTransportStateText() const;
 
     bool GetTimeCode(long *pHour, long *pMinute, long *pSecond, long *pFrame, bool *isNegative);
+    // CreateSourceFilter で得たフィルタから読む
+    static bool ReadTimeCode(IBaseFilter *pFilter, long *pHour, long *pMinute, long *pSecond, long *pFrame, bool *isNegative);
     void HandleTsBuffer(const BYTE *pBuffer, long bufferLen);
 
 private:
