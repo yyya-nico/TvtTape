@@ -27,7 +27,7 @@ public:
     // Open で決まったバッファの条件(調査用)
     std::wstring DescribeConnection() const;
 
-    // 送り出しを始めてからデッキに録画を指示する。録画開始を待つので13秒ほどかかる。
+    // 送り出しを始めてからデッキに録画を指示する。録画の指示まで少し待つ。
     // hCancel がシグナル状態になると待つのをやめて false を返す(エラーは設定しない)。
     // onWait は録画開始を待つ間、繰り返し呼ぶ。
     bool Start(HANDLE hCancel = nullptr, const std::function<void()> &onWait = {});

@@ -202,7 +202,7 @@ public:
         return true;
     }
 
-    // 遅れているぶんの送り出し(13秒ほど)は裏で続けて、すぐに戻る
+    // 遅れているぶんの送り出し(1秒ほど)は裏で続けて、すぐに戻る
     void Stop(bool canDetach = true)
     {
         if (m_Stopping)

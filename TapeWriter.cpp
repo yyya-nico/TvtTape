@@ -25,8 +25,8 @@ constexpr long SAMPLE_SIZE = PACKETS_PER_SAMPLE * CSourcePacketizer::SOURCE_PACK
 constexpr long SAMPLE_COUNT = 32;
 constexpr DWORD READ_SIZE = 188 * 4096;
 // デッキは映像が届いている状態で録画を指示しないと、別の入力(アナログなど)を録ることがある
-constexpr DWORD SIGNAL_WAIT_MS = 3000;  // 送り出しを始めてから録画を指示するまで
-constexpr DWORD RECORD_WAIT_MS = 10000;  // 録画を指示してから、ファイルを先頭から送り直すまで
+constexpr DWORD SIGNAL_WAIT_MS = 500;  // 最初のデータを渡してから録画を指示するまで
+constexpr DWORD RECORD_WAIT_MS = 0;  // 録画を指示してから、ファイルを先頭から送り直すまで
 constexpr DWORD DRAIN_TIMEOUT_MS = 30000;
 constexpr wchar_t OUTPUT_PIN_NAME[] = L"Output";
 
@@ -238,6 +238,7 @@ public:
         , m_RequirementsResult(E_NOTIMPL)
         , m_UsesPinAllocator(false)
         , m_Preroll(false)
+        , m_Delivered(false)
         , m_Finished(false)
         , m_Result(S_OK)
     {
@@ -269,6 +270,7 @@ public:
     // スレッドを開始する前に設定する
     void SetMonitor(std::function<void(const uint8_t *, size_t)> monitor) { m_Monitor = std::move(monitor); }
     bool IsFinished() const { return m_Finished; }
+    bool HasDelivered() const { return m_Delivered; }  // 出力先にデータを渡し始めた
     HRESULT GetResult() const { return m_Result; }
     double GetProgress() const { return m_Input->GetProgress(); }
 
@@ -681,6 +683,7 @@ private:
                 }
                 sent += size;
                 delivered = true;
+                m_Delivered = true;
             }
             output.erase(output.begin(), output.begin() + sent);
         }
@@ -732,6 +735,7 @@ private:
     std::shared_ptr<CTsInput> m_Input;
     std::atomic<bool> m_Preroll;
     std::function<void(const uint8_t *, size_t)> m_Monitor;
+    std::atomic<bool> m_Delivered;
     std::atomic<bool> m_Finished;
     std::atomic<HRESULT> m_Result;
     std::thread m_Thread;
@@ -832,6 +836,11 @@ bool CTapeWriter::Start(HANDLE hCancel, const std::function<void()> &onWait)
     const HRESULT hr = m_pMediaControl->Run();
     if (FAILED(hr))
         return Fail(L"送り出しを開始できません", hr);
+    // 放送は最初のデータが届くまで間があるので、渡し始めてから数える
+    while (!m_pSource->HasDelivered() && !m_pSource->IsFinished()) {
+        if (!Wait(100, hCancel, onWait))
+            return false;
+    }
     if (!Wait(SIGNAL_WAIT_MS, hCancel, onWait))
         return false;
     if (m_pTransport) {
