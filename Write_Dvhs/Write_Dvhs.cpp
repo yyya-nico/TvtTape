@@ -66,6 +66,14 @@ void Log(const std::wstring &message)
     ::CloseHandle(hFile);
 }
 
+// TVTest は理由を示さないので、開始できない理由をここで表示する
+void ShowStartError(const std::wstring &reason)
+{
+    Log(reason);
+    ::MessageBoxW(::GetActiveWindow(), (L"テープへの録画を開始できません。\n\n" + reason).c_str(),
+                  L"Write_Dvhs", MB_OK | MB_ICONERROR);
+}
+
 int LoadDeviceIndex()
 {
     return static_cast<int>(::GetPrivateProfileIntW(L"Device", L"SelectedDeviceIndex", -1,
@@ -166,24 +174,27 @@ public:
 
         m_hMutex = ::CreateMutexW(nullptr, FALSE, DECK_RECORDING_MUTEX_NAME);
         if (!m_hMutex || ::GetLastError() == ERROR_ALREADY_EXISTS) {
-            Log(L"別の録画がデッキを使っています(停止直後は、残りを送り終わるまで開始できません)");
             CloseMutex();
+            ShowStartError(L"別の録画がデッキを使っています(停止直後は、残りを送り終わるまで開始できません)。");
             return false;
         }
 
         m_FileName = fileName ? fileName : L"";
         m_Failed = false;
-        // TVTest の終了を捕まえられない場合は、停止で送り終わるまで戻らない
-        m_CanDetach = false;
-        ::EnumThreadWindows(::GetCurrentThreadId(), HookMainWindow, reinterpret_cast<LPARAM>(&m_CanDetach));
         m_Input = std::make_shared<CLiveTsInput>();
         if (!m_Job.Begin(LoadDeviceIndex(), m_Input) || !m_Job.WaitReady()) {
             const std::wstring error = m_Job.Finish();
-            Log(error.empty() ? L"録画を開始できません" : error);
             m_Input.reset();
             CloseMutex();
+            ShowStartError((error.empty() ? std::wstring(L"デッキに接続できません") : error) +
+                           L"\n\nほかのアプリ(別の TVTest の TvtTape など)がデッキを使っていないか確認してください。");
             return false;
         }
+        // TVTest の終了を捕まえられない場合は、停止で送り終わるまで戻らない。
+        // 開始に失敗すると TVTest は DLL を解放するので、ウィンドウを捕まえるのは DLL を固定してから
+        m_CanDetach = false;
+        if (PinModule())
+            ::EnumThreadWindows(::GetCurrentThreadId(), HookMainWindow, reinterpret_cast<LPARAM>(&m_CanDetach));
         Log(L"テープへの録画を開始します");
         return true;
     }
@@ -220,7 +231,7 @@ public:
 
         m_Stopping = true;
         m_Input->Finish();
-        if (canDetach && m_CanDetach && !g_Closing && PinModule()) {
+        if (canDetach && m_CanDetach && !g_Closing) {
             {
                 std::lock_guard<std::mutex> lock(g_DrainMutex);
                 ++g_DrainCount;
