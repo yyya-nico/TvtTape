@@ -1,6 +1,7 @@
 ﻿#define TVTEST_PLUGIN_CLASS_IMPLEMENT
 #include "TvtTape.h"
 #include "resource.h"
+#include "DeckLock.h"
 
 #include <algorithm>
 #include <cstring>
@@ -291,6 +292,8 @@ CTvtTape::CTvtTape()
     , m_ButtonIconSize(0)
     , m_StatusViewInitialized(false)
     , m_TapeWriteDialog(false)
+    , m_PipeDriver(false)
+    , m_DeckBusy(false)
     , m_SelectedDeviceIndex(-1)
     , m_StateText(L"初期化中...")
     , m_TimeCodeText(L"--:--:--")
@@ -360,10 +363,10 @@ bool CTvtTape::Initialize()
     LoadButtonBitmap();
     RegisterStatusItems();
     SetStatusItemsVisible(m_pApp->IsPluginEnabled());
+    UpdateDriverType();
 
     if (m_pApp->IsPluginEnabled()) {
-        m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
-        if (!m_VcrDevice.Open()) {
+        if (m_PipeDriver && !OpenDevice()) {
             m_StateText = L"デバイスのオープンに失敗しました";
             m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
         }
@@ -406,8 +409,8 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
     if (fEnable) {
         m_pApp->SetVideoStreamCallback(VideoStreamCallback, this);
         LoadButtonBitmap();
-        m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
-        if (!m_VcrDevice.Open()) {
+        UpdateDriverType();
+        if (m_PipeDriver && !OpenDevice()) {
             m_StateText = L"デバイスのオープンに失敗しました";
             m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
         }
@@ -555,6 +558,12 @@ void CALLBACK CTvtTape::TimerProc(HWND, UINT, UINT_PTR idEvent, DWORD)
             pThis->PollTapeWrite();
         else if (pThis->m_VcrDevice.IsOpen())
             pThis->UpdateStatus();
+        else if (pThis->m_DeckBusy && !pThis->IsDeckRecording()) {
+            pThis->m_DeckBusy = false;
+            if (!pThis->OpenDevice() && pThis->m_PipeDriver)
+                pThis->m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
+            pThis->UpdateStatus();
+        }
     }
 }
 
@@ -856,7 +865,9 @@ void CTvtTape::UpdateStatus()
 
     if (!m_VcrDevice.IsOpen()) {
         m_DeviceNames.clear();
-        if (m_VcrDevice.EnumDevices(&m_DeviceNames) && !m_DeviceNames.empty()) {
+        if (!m_PipeDriver) {
+            m_StateText = L"BonDriver_Pipe未選択";
+        } else if (m_VcrDevice.EnumDevices(&m_DeviceNames) && !m_DeviceNames.empty()) {
             m_StateText = L"デバイスが検出されました";
         } else {
             m_StateText = L"接続されていません";
@@ -1434,6 +1445,12 @@ LRESULT CALLBACK CTvtTape::PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam
 
 void CTvtTape::MonitorRecordingBitrate()
 {
+    // デッキからの取り込みを録画している場合だけ
+    if (!m_PipeDriver) {
+        m_ZeroBitrateStartTick = 0;
+        return;
+    }
+
     TVTest::RecordStatusInfo recordStatus = {};
     if (!m_pApp->GetRecordStatus(&recordStatus)) {
         m_ZeroBitrateStartTick = 0;
@@ -1550,6 +1567,9 @@ void CTvtTape::ExecuteTransportAction(int action)
         return;
     }
 
+    if (!m_PipeDriver || IsDeckRecording())
+        return;
+
     switch (action) {
     case TRANSPORT_POWER:
         if (!m_VcrDevice.IsOpen()) {
@@ -1661,6 +1681,9 @@ bool CTvtTape::IsTransportEnabled(int action) const
     if (m_TapeWriteJob.IsActive())
         return action == TRANSPORT_STOP && !m_TapeWriteJob.IsCanceled();
 
+    if (!m_PipeDriver)
+        return false;
+
     // 電源と録画は、デバイスを開いていなくても見つかっていれば使える
     if (action == TRANSPORT_POWER || action == TRANSPORT_RECORD)
         return m_VcrDevice.IsOpen() || !m_DeviceNames.empty();
@@ -1685,7 +1708,7 @@ void CTvtTape::StartTapeWrite()
         return;
 
     const HWND hwndOwner = m_pApp->GetAppWindow();
-    if (IsRecording()) {
+    if (IsRecording() || IsDeckRecording()) {
         ::MessageBoxW(hwndOwner, L"録画を停止してから実行してください。", kPluginName, MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -1711,7 +1734,7 @@ void CTvtTape::StartTapeWrite()
 
     m_TapeWriteDialog = false;
     // ダイアログを出している間に状態が変わっていないか確かめる
-    if (!accepted || !m_pApp->IsPluginEnabled() || IsRecording())
+    if (!accepted || !m_pApp->IsPluginEnabled() || IsRecording() || IsDeckRecording())
         return;
 
     // デッキのフィルタを取り込み用のグラフから外す
@@ -1726,8 +1749,7 @@ void CTvtTape::StartTapeWrite()
     if (!m_TapeWriteJob.Begin(m_SelectedDeviceIndex, path, monitor)) {
         m_PipeMonitor.Stop();
         m_pApp->AddLog(L"テープへの書き込みを開始できません", TVTest::LOG_TYPE_ERROR);
-        m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
-        m_VcrDevice.Open();
+        OpenDevice();
     } else {
         m_pApp->AddLog((std::wstring(L"テープへの書き込みを開始します: ") + path).c_str());
     }
@@ -1775,8 +1797,7 @@ void CTvtTape::PollTapeWrite()
     m_PipeMonitor.Stop();
     m_PipeControl.Purge();
 
-    m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
-    if (!m_VcrDevice.Open())
+    if (m_PipeDriver && !OpenDevice())
         m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
     UpdateStatus();
 
@@ -1812,11 +1833,65 @@ void CTvtTape::UpdateTapeWriteStatus()
     RedrawStatusItems();
 }
 
+bool CTvtTape::OpenDevice()
+{
+    if (!m_PipeDriver)
+        return false;
+
+    // 録画中のデッキは、終わってからタイマーで開く
+    m_DeckBusy = IsDeckRecording();
+    if (m_DeckBusy)
+        return true;
+
+    m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
+    return m_VcrDevice.Open();
+}
+
+void CTvtTape::UpdateDriverType()
+{
+    wchar_t path[MAX_PATH] = {};
+    m_pApp->GetDriverName(path, MAX_PATH);
+    const wchar_t *pName = wcsrchr(path, L'\\');
+    m_PipeDriver = _wcsicmp(pName ? pName + 1 : path, L"BonDriver_Pipe.dll") == 0;
+}
+
+bool CTvtTape::IsDeckRecording() const
+{
+    const HANDLE hMutex = ::OpenMutexW(SYNCHRONIZE, FALSE, DECK_RECORDING_MUTEX_NAME);
+    if (!hMutex)
+        return false;
+    ::CloseHandle(hMutex);
+    return true;
+}
+
+bool CTvtTape::OnDriverChange()
+{
+    UpdateDriverType();
+    if (!m_pApp->IsPluginEnabled())
+        return true;
+
+    // 書き込み中はデバイスを作業スレッドが使っている。終了時に開くかどうかを判断する
+    if (!m_TapeWriteJob.IsActive()) {
+        if (m_PipeDriver) {
+            if (!OpenDevice())
+                m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
+        } else {
+            m_VcrDevice.Close();
+        }
+    }
+    UpdateStatus();
+    return true;
+}
+
 bool CTvtTape::ReopenDevice()
 {
     m_VcrDevice.Close();
-    m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
-    if (!m_VcrDevice.Open())
+    // BonDriver_Pipe 以外ではデッキを開かない(開くのは BonDriver を切り替えたとき)
+    if (!m_PipeDriver) {
+        UpdateStatus();
+        return true;
+    }
+    if (!OpenDevice())
         return false;
 
     UpdateStatus();

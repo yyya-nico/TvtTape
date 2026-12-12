@@ -3,12 +3,15 @@
 #include <Windows.h>
 #include <dshow.h>
 #include <functional>
+#include <memory>
 #include <string>
+
+#include "TsInput.h"
 
 class CTsFileSourceFilter;
 
-// TSファイルをD-VHSのテープへ書き込む。
-// 「ファイル読み込み+192バイト化」のソースフィルタをデッキの入力ピンにつなぎ、流し始めてからデッキに録画を指示する。
+// TSファイルや放送中のTSをD-VHSのテープへ書き込む。
+// 「入力の読み込み+192バイト化」のソースフィルタをデッキの入力ピンにつなぎ、流し始めてからデッキに録画を指示する。
 // 呼び出し側は、デッキのフィルタを他のグラフから外してから Open すること。
 class CTapeWriter
 {
@@ -19,6 +22,7 @@ public:
     // グラフを組んで接続する。テープは動かさない。
     // pSink が IAMExtTransport を持たない場合、Start/Stop はデッキ操作をしない。
     bool Open(IBaseFilter *pSink, const wchar_t *path);
+    bool Open(IBaseFilter *pSink, std::shared_ptr<CTsInput> input);
 
     // Open で決まったバッファの条件(調査用)
     std::wstring DescribeConnection() const;

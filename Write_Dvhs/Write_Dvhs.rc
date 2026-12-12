@@ -1,0 +1,42 @@
+﻿#pragma code_page(65001)
+#include <winres.h>
+#include "resource.h"
+
+IDD_SETTING DIALOGEX 0, 0, 220, 70
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "D-VHSへの録画の設定"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "録画先のデバイス(&D):", -1, 7, 9, 206, 9
+    COMBOBOX IDC_DEVICE, 7, 22, 206, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "OK", IDOK, 109, 49, 50, 14
+    PUSHBUTTON "キャンセル", IDCANCEL, 163, 49, 50, 14
+END
+
+// バージョンを上げるときは、下の4か所を合わせて書き換える
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041104b0"
+        BEGIN
+            VALUE "FileDescription", "TvtTape - D-VHS保存プラグイン"
+            VALUE "FileVersion", "1.2.0"
+            VALUE "InternalName", "Write_Dvhs"
+            VALUE "LegalCopyright", "2026 yyya_nico"
+            VALUE "OriginalFilename", "Write_Dvhs.dll"
+            VALUE "ProductName", "TvtTape"
+            VALUE "ProductVersion", "1.2.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0411, 1200
+    END
+END

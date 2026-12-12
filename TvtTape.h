@@ -26,6 +26,7 @@ public:
     bool Initialize() override;
     bool Finalize() override;
     bool OnPluginEnable(bool fEnable) override;
+    bool OnDriverChange() override;
     bool OnCommand(int ID) override;
     bool OnStatusItemDraw(TVTest::StatusItemDrawInfo *pInfo) override;
     bool OnStatusItemMouseEvent(TVTest::StatusItemMouseEventInfo *pInfo) override;
@@ -91,6 +92,9 @@ private:
     void FeedPreviewVideoPacket(const BYTE *pPayload, size_t payloadSize, bool payloadUnitStart);
     void MonitorRecordingBitrate();
     bool ReopenDevice();
+    bool OpenDevice();
+    void UpdateDriverType();
+    bool IsDeckRecording() const;  // Write_Dvhs.dll がデッキを使っている
     void StartTapeWrite();
     void ConfirmCancelTapeWrite();
     void StopTapeWrite();
@@ -105,6 +109,8 @@ private:
     CPipeMonitor m_PipeMonitor;  // m_TapeWriteJob より後に壊す
     CTapeWriteJob m_TapeWriteJob;
     bool m_TapeWriteDialog;
+    bool m_PipeDriver;  // 現在の BonDriver が BonDriver_Pipe。それ以外ではデッキを開かない
+    bool m_DeckBusy;    // デッキが録画中で開けなかった。録画が終わったら開く
     CPipeControl m_PipeControl;
     CStatusView m_StatusView;
     DrawUtil::CBitmap m_ButtonIcons;

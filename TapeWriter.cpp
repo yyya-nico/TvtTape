@@ -27,7 +27,6 @@ constexpr DWORD READ_SIZE = 188 * 4096;
 // デッキは映像が届いている状態で録画を指示しないと、別の入力(アナログなど)を録ることがある
 constexpr DWORD SIGNAL_WAIT_MS = 3000;  // 送り出しを始めてから録画を指示するまで
 constexpr DWORD RECORD_WAIT_MS = 10000;  // 録画を指示してから、ファイルを先頭から送り直すまで
-constexpr LONGLONG PREROLL_BYTES = 32 * 1024 * 1024;  // 録画開始前に繰り返し送る範囲
 constexpr DWORD DRAIN_TIMEOUT_MS = 30000;
 constexpr wchar_t OUTPUT_PIN_NAME[] = L"Output";
 
@@ -238,26 +237,14 @@ public:
         , m_Requirements()
         , m_RequirementsResult(E_NOTIMPL)
         , m_UsesPinAllocator(false)
-        , m_hFile(INVALID_HANDLE_VALUE)
-        , m_FileSize(0)
-        , m_ReadBytes(0)
         , m_Preroll(false)
         , m_Finished(false)
         , m_Result(S_OK)
     {
     }
 
-    bool OpenFile(const wchar_t *path)
-    {
-        m_hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (m_hFile == INVALID_HANDLE_VALUE)
-            return false;
-        LARGE_INTEGER size = {};
-        GetFileSizeEx(m_hFile, &size);
-        m_FileSize = size.QuadPart;
-        return true;
-    }
+    // スレッドを開始する前に設定する
+    void SetInput(std::shared_ptr<CTsInput> input) { m_Input = std::move(input); }
 
     // 接続時に出力先が示した条件と、実際に使うバッファ
     std::wstring DescribeConnection() const
@@ -277,16 +264,13 @@ public:
         return text;
     }
 
-    // true の間はファイルの先頭部分を繰り返し送り、false にすると先頭から全体を送る
+    // true の間は録画開始を待つための送り出し。false にすると先頭から全体を送る
     void SetPreroll(bool preroll) { m_Preroll = preroll; }
     // スレッドを開始する前に設定する
     void SetMonitor(std::function<void(const uint8_t *, size_t)> monitor) { m_Monitor = std::move(monitor); }
     bool IsFinished() const { return m_Finished; }
     HRESULT GetResult() const { return m_Result; }
-    double GetProgress() const
-    {
-        return m_FileSize > 0 ? static_cast<double>(m_ReadBytes.load()) / m_FileSize : 0.0;
-    }
+    double GetProgress() const { return m_Input->GetProgress(); }
 
     // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override
@@ -319,6 +303,8 @@ public:
             // 先にDecommitして、GetBufferで待っているスレッドを抜けさせる
             if (m_pAllocator)
                 m_pAllocator->Decommit();
+            // 放送の入力を待っているスレッドも抜けさせる
+            m_Input->Abort();
             if (m_Thread.joinable())
                 m_Thread.join();
             m_State = State_Stopped;
@@ -491,8 +477,6 @@ private:
         ReleaseConnection();
         if (m_pClock)
             m_pClock->Release();
-        if (m_hFile != INVALID_HANDLE_VALUE)
-            CloseHandle(m_hFile);
     }
 
     // 出力先のピンが示すストライド形式を優先して使う
@@ -624,30 +608,26 @@ private:
         size_t stride = 0;  // 188、または先頭4バイト付きの192
         bool delivered = false;
         bool preroll = m_Preroll;
-        LONGLONG position = 0;  // ファイルの読み込み位置
+        LONGLONG position = 0;  // 入力の読み込み位置
         HRESULT hr = S_OK;
 
         for (bool endOfFile = false; !endOfFile && hr == S_OK;) {
             // 録画の準備ができたとき、または準備中に繰り返しの範囲を超えたときは、先頭に戻る
-            if (preroll && (!m_Preroll || position >= (std::min)(PREROLL_BYTES, m_FileSize))) {
+            if (preroll && (!m_Preroll || position >= m_Input->GetPrerollLimit())) {
                 preroll = m_Preroll;
-                LARGE_INTEGER top = {};
-                SetFilePointerEx(m_hFile, top, nullptr, FILE_BEGIN);
+                m_Input->Rewind(preroll);
                 input.clear();
                 stride = 0;
                 position = 0;
-                m_ReadBytes = 0;
             }
 
             const size_t oldSize = input.size();
             input.resize(oldSize + READ_SIZE);
             DWORD read = 0;
-            if (!ReadFile(m_hFile, input.data() + oldSize, READ_SIZE, &read, nullptr))
-                hr = HRESULT_FROM_WIN32(::GetLastError());
+            if (!m_Input->Read(input.data() + oldSize, READ_SIZE, &read))
+                hr = E_FAIL;
             input.resize(oldSize + read);
             position += read;
-            if (!preroll)
-                m_ReadBytes += read;
             endOfFile = read == 0 && !(preroll && position > 0);
 
             size_t pos = 0;
@@ -669,12 +649,8 @@ private:
             const size_t skip = pos - consumed;
             input.erase(input.begin(), input.begin() + consumed);
             if (skip) {
-                LARGE_INTEGER distance;
-                distance.QuadPart = static_cast<LONGLONG>(skip);
-                SetFilePointerEx(m_hFile, distance, nullptr, FILE_CURRENT);
+                m_Input->Skip(skip);
                 position += skip;
-                if (!preroll)
-                    m_ReadBytes += skip;
             }
 
             if (endOfFile) {
@@ -753,9 +729,7 @@ private:
     ALLOCATOR_PROPERTIES m_Requirements;
     HRESULT m_RequirementsResult;
     bool m_UsesPinAllocator;
-    HANDLE m_hFile;
-    LONGLONG m_FileSize;
-    std::atomic<LONGLONG> m_ReadBytes;
+    std::shared_ptr<CTsInput> m_Input;
     std::atomic<bool> m_Preroll;
     std::function<void(const uint8_t *, size_t)> m_Monitor;
     std::atomic<bool> m_Finished;
@@ -781,6 +755,14 @@ CTapeWriter::~CTapeWriter()
 
 bool CTapeWriter::Open(IBaseFilter *pSink, const wchar_t *path)
 {
+    auto input = std::make_shared<CFileTsInput>();
+    if (!input->Open(path))
+        return Fail(L"ファイルを開けません", HRESULT_FROM_WIN32(::GetLastError()));
+    return Open(pSink, std::move(input));
+}
+
+bool CTapeWriter::Open(IBaseFilter *pSink, std::shared_ptr<CTsInput> input)
+{
     Close();
     m_Error.clear();
 
@@ -793,8 +775,7 @@ bool CTapeWriter::Open(IBaseFilter *pSink, const wchar_t *path)
         return Fail(L"IMediaControlを取得できません", hr);
 
     m_pSource = new CTsFileSourceFilter;
-    if (!m_pSource->OpenFile(path))
-        return Fail(L"ファイルを開けません", HRESULT_FROM_WIN32(::GetLastError()));
+    m_pSource->SetInput(std::move(input));
 
     hr = m_pGraphBuilder->AddFilter(m_pSource, L"TS File Source");
     if (FAILED(hr))

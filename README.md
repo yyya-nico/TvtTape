@@ -1,5 +1,5 @@
 # TvtTape プラグイン
-IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS ストリームを BonDriver_Pipe.dll へ出力する TVTest プラグインです。TS ファイルを D-VHS のテープへ書き込むこともできます。
+IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS ストリームを BonDriver_Pipe.dll へ出力する TVTest プラグインです。TS ファイルを D-VHS のテープへ書き込むこともできます。放送中の番組は、同梱の保存プラグイン `Write_Dvhs.dll` を使うと TVTest の録画操作でテープに録画できます。
 
 ## 構成
 
@@ -15,6 +15,12 @@ IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS スト
   - 書き込み中の映像を BonDriver_Pipe へ流す（`CPipeMonitor`）
 - `TapeWriteJob.cpp` / `TapeWriteJob.h`
   - 書き込みを作業スレッドで実行（`CTapeWriteJob`）
+- `TsInput.cpp` / `TsInput.h`
+  - 送り出すTSの入力(ファイル `CFileTsInput`、放送 `CLiveTsInput`)
+- `Write_Dvhs/`
+  - TVTest の保存プラグイン(放送をテープに録画)
+- `DeckLock.h`
+  - テープへの録画中であることを TvtTape に伝えるミューテックス名
 - `SourcePacketizer.cpp` / `SourcePacketizer.h`
   - TS を IEEE1394 用の 192 バイトのソースパケットへ変換し、PCR から時刻を付ける
 - `PipeControl.cpp` / `PipeControl.h`
@@ -28,6 +34,8 @@ IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS スト
 ## 現在の機能
 
 - TVTest プラグイン出力: `TvtTape.tvtp`
+- TVTest 保存プラグイン出力: `Write_Dvhs.dll`([放送のテープへの録画](#放送のテープへの録画))
+- デッキを開くのは、BonDriver_Pipe を選んでいる間だけ
 - ステータス行の操作ボタン:
   - VCR デバイス選択
   - 電源 ON/OFF トグル
@@ -83,6 +91,28 @@ IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS スト
 - コマンド「ファイルをテープに書き込む/中止」をキーなどに割り当てられます
 - 動作を確認した機器: MITSUBISHI HV-HD500
 
+## 放送のテープへの録画
+
+放送を見ながら、TVTest の録画ボタンでテープに録画します。TvtTape(`TvtTape.tvtp`)を有効にする必要はありません。
+
+1. `Write_Dvhs.dll` を TVTest のフォルダー(`TVTest.exe` と同じ場所)に置く
+2. TVTest の設定の「録画」で、「保存プラグイン」に `Write_Dvhs.dll` を選ぶ
+3. デッキが複数ある場合は、「設定...」ボタンで録画先を選ぶ
+4. TVTest の録画ボタンで録画を開始・停止する
+
+**テープの現在位置から上書きします。** 選んでいる間の放送の録画はすべてテープに入り、ファイルは作られません。放送をファイルに録画するときは、「使用しない (TS出力)」に戻してください。
+
+BonDriver_Pipe(テープの映像)の録画は取り込みなので、プラグインを選んだままでも通常どおりファイルに保存します。
+
+- 録画を開始した場面から録れます。テープには約13秒遅れで送り続けます
+- テープの冒頭には、録画の開始直後の部分が繰り返して録画されることがあります
+- 停止ボタンを押したあとも、遅れているぶん(13秒ほど)をテープに送り続けます。TVTest はそのまま操作できます
+  - 送り終わるまで、次のテープへの録画は開始できません
+  - 送り終わる前に TVTest を終了すると、送り終わってから終了します
+- 1番組だけを録画するには「現在のサービスのみ保存する」を有効にします。BS/CS は、有効にしないとデッキの上限(HSモードで約28Mbps)を超える可能性があります。ハイビジョン放送はデッキをHSモードにしてください
+- テープの位置や「準備中」などの状態は表示しません
+- 録画の失敗や終了は、`Write_Dvhs.dll` と同じ場所の `Write_Dvhs.log` に記録します
+
 ## SDK・参考元
 
 - TVTest https://github.com/DBCTRADO/TVTest から `TVTestPlugin.h`を使用し、`StatusView.*`、`DrawUtil.*` を参考にしています。
@@ -113,6 +143,7 @@ IEEE1394 で接続された D-VHS 機器を制御し、機器からの TS スト
 
 ```powershell
 msbuild .\TvtTape.vcxproj /p:Configuration=Release /p:Platform=x64
+msbuild .\Write_Dvhs\Write_Dvhs.vcxproj /p:Configuration=Release /p:Platform=x64
 ```
 
 `msbuild` が PATH にない場合は Visual Studio Developer Command Prompt から実行してください。

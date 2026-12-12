@@ -1,0 +1,10 @@
+﻿LIBRARY "Write_Dvhs"
+
+EXPORTS
+    CreateCtrl
+    DeleteCtrl
+    StartSave
+    StopSave
+    GetSaveFilePath
+    AddTSBuff
+    Setting

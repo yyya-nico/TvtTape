@@ -5,6 +5,8 @@
 
 CTapeWriteJob::CTapeWriteJob()
     : m_hCancel(::CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    , m_hReady(::CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    , m_Opened(false)
     , m_Done(false)
     , m_Writing(false)
     , m_DeckStopped(false)
@@ -18,6 +20,8 @@ CTapeWriteJob::~CTapeWriteJob()
     Finish();
     if (m_hCancel)
         ::CloseHandle(m_hCancel);
+    if (m_hReady)
+        ::CloseHandle(m_hReady);
 }
 
 std::wstring CTapeWriteJob::GetTimeCodeText() const
@@ -29,16 +33,43 @@ std::wstring CTapeWriteJob::GetTimeCodeText() const
 bool CTapeWriteJob::Begin(int deviceIndex, const std::wstring &path,
     std::function<void(const uint8_t *, size_t)> monitor)
 {
-    if (IsActive() || !m_hCancel)
+    if (IsActive())
+        return false;
+
+    m_Input.reset();
+    m_Monitor = std::move(monitor);
+    return Launch(deviceIndex, path);
+}
+
+bool CTapeWriteJob::Begin(int deviceIndex, std::shared_ptr<CTsInput> input)
+{
+    if (IsActive())
+        return false;
+
+    m_Input = std::move(input);
+    m_Monitor = {};
+    return Launch(deviceIndex, L"");
+}
+
+bool CTapeWriteJob::WaitReady()
+{
+    ::WaitForSingleObject(m_hReady, INFINITE);
+    return m_Opened;
+}
+
+bool CTapeWriteJob::Launch(int deviceIndex, const std::wstring &path)
+{
+    if (!m_hCancel || !m_hReady)
         return false;
 
     ::ResetEvent(m_hCancel);
+    ::ResetEvent(m_hReady);
+    m_Opened = false;
     m_Done = false;
     m_Writing = false;
     m_DeckStopped = false;
     m_Percent = 0;
     m_Error.clear();
-    m_Monitor = std::move(monitor);
     m_TimeCodeText = L"--:--:--";
     m_Thread = std::thread(&CTapeWriteJob::Run, this, deviceIndex, path);
     return true;
@@ -84,7 +115,11 @@ void CTapeWriteJob::Run(int deviceIndex, const std::wstring &path)
             updateTimeCode();
 
             CTapeWriter writer;
-            bool ready = writer.Open(pSink, path.c_str());
+            bool ready = m_Input ? writer.Open(pSink, std::move(m_Input)) : writer.Open(pSink, path.c_str());
+            m_Opened = ready;
+            if (!ready)
+                m_Error = writer.GetError();
+            ::SetEvent(m_hReady);
             if (ready && !IsCanceled()) {
                 writer.SetMonitor(m_Monitor);
                 ready = writer.Start(m_hCancel, updateTimeCode);
@@ -110,4 +145,5 @@ void CTapeWriteJob::Run(int deviceIndex, const std::wstring &path)
         }
     }
     m_Done = true;
+    ::SetEvent(m_hReady);  // デバイスを開けなかった場合
 }
