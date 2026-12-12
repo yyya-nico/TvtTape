@@ -21,6 +21,8 @@ public:
     int GetMinWidth() const { return m_MinWidth; }
     bool Update();
     virtual void Draw(HDC hdc, const RECT *pRect) = 0;
+    // false の項目は灰色で描き、ホバー表示もクリックもしない
+    virtual bool IsEnabled() const { return true; }
     virtual void OnLButtonDown(int x, int y) {}
     virtual void OnLButtonUp(int x, int y) {}
     virtual void OnLButtonDoubleClick(int x, int y) { OnLButtonDown(x, y); }

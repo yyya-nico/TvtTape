@@ -97,7 +97,10 @@
     <ClInclude Include="DrawUtil.h" />
     <ClInclude Include="ITVTestVideoDecoder.h" />
     <ClInclude Include="PipeControl.h" />
+    <ClInclude Include="SourcePacketizer.h" />
     <ClInclude Include="StatusView.h" />
+    <ClInclude Include="TapeWriter.h" />
+    <ClInclude Include="TapeWriteJob.h" />
     <ClInclude Include="TvtTape.h" />
     <ClInclude Include="VcrDevice.h" />
     <ClInclude Include="VideoDecoder.h" />
@@ -106,7 +109,10 @@
   <ItemGroup>
     <ClCompile Include="DrawUtil.cpp" />
     <ClCompile Include="PipeControl.cpp" />
+    <ClCompile Include="SourcePacketizer.cpp" />
     <ClCompile Include="StatusView.cpp" />
+    <ClCompile Include="TapeWriter.cpp" />
+    <ClCompile Include="TapeWriteJob.cpp" />
     <ClCompile Include="TvtTape.cpp" />
     <ClCompile Include="VcrDevice.cpp" />
     <ClCompile Include="VideoDecoder.cpp" />

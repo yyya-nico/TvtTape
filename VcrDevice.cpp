@@ -232,6 +232,16 @@ void CVcrDevice::Close()
     m_ActiveDeviceName.clear();
 }
 
+IBaseFilter *CVcrDevice::CreateSourceFilter()
+{
+    if (IsOpen() || !SelectSourceFilter())
+        return nullptr;
+
+    IBaseFilter *pFilter = m_pSourceFilter;
+    m_pSourceFilter = nullptr;
+    return pFilter;
+}
+
 bool CVcrDevice::IsOpen() const
 {
     return m_pGraphBuilder != nullptr;

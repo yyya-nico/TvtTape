@@ -6,8 +6,10 @@
 #include <cstring>
 #include <numeric>
 #include <commctrl.h>
+#include <commdlg.h>
 
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
 
 TVTest::CTVTestPlugin *CreatePluginClass();
 
@@ -66,6 +68,7 @@ enum CommandId {
     COMMAND_STOP,
     COMMAND_FF,
     COMMAND_RECORD,
+    COMMAND_TAPE_WRITE,
 };
 
 constexpr TVTest::CommandInfo kCommandList[] = {
@@ -77,6 +80,7 @@ constexpr TVTest::CommandInfo kCommandList[] = {
     { COMMAND_STOP, L"TvtTapeStop", L"停止" },
     { COMMAND_FF, L"TvtTapeFastForward", L"早送り" },
     { COMMAND_RECORD, L"TvtTapeRecord", L"録画開始/停止" },
+    { COMMAND_TAPE_WRITE, L"TvtTapeWriteFile", L"ファイルをテープに書き込む/中止" },
 };
 
 CTvtTape *g_TimerOwner = nullptr;
@@ -188,6 +192,8 @@ public:
         m_MinWidth = width;
     }
 
+    bool IsEnabled() const override { return m_pOwner->IsTransportEnabled(m_Action); }
+
     void Draw(HDC hdc, const RECT *pRect) override
     {
         int iconIndex = ICON_PLAY;
@@ -215,6 +221,8 @@ public:
             iconColor = m_pOwner->GetApp()->GetColor(L"StatusRecordingCircle");
             break;
         }
+        if (!IsEnabled())
+            iconColor = ::GetTextColor(hdc);
 
         if (!m_pOwner->DrawTransportIcon(hdc, *pRect, iconIndex, iconColor)) {
             RECT rc = *pRect;
@@ -282,6 +290,7 @@ CTvtTape::CTvtTape()
     , m_PollIntervalMs(500)
     , m_ButtonIconSize(0)
     , m_StatusViewInitialized(false)
+    , m_TapeWriteDialog(false)
     , m_SelectedDeviceIndex(-1)
     , m_StateText(L"初期化中...")
     , m_TimeCodeText(L"--:--:--")
@@ -384,6 +393,7 @@ bool CTvtTape::Finalize()
 
     DestroyPreviewWindow();
     m_PreviewDecoder.Finalize();
+    StopTapeWrite();
     m_VcrDevice.Close();
     SaveSettings();
     return true;
@@ -421,6 +431,7 @@ bool CTvtTape::OnPluginEnable(bool fEnable)
         m_PreviewHoldUntilMainVideoPlayback = false;
         m_LastTransportState = CVcrDevice::TransportState::Unknown;
         ::InterlockedExchange(&m_MainVideoStreamArrived, 0);
+        StopTapeWrite();
         m_VcrDevice.Close();
         m_StateText = L"無効";
         m_TimeCodeText = L"--:--:--";
@@ -540,7 +551,9 @@ void CALLBACK CTvtTape::TimerProc(HWND, UINT, UINT_PTR idEvent, DWORD)
     auto *pThis = g_TimerOwner;
     if (pThis && pThis->m_TimerID == idEvent) {
         pThis->MonitorRecordingBitrate();
-        if (pThis->m_VcrDevice.IsOpen())
+        if (pThis->m_TapeWriteJob.IsActive())
+            pThis->PollTapeWrite();
+        else if (pThis->m_VcrDevice.IsOpen())
             pThis->UpdateStatus();
     }
 }
@@ -720,6 +733,16 @@ bool CTvtTape::OnCommand(int ID)
 
 bool CTvtTape::ExecuteCommandById(int commandId, const POINT *pt, UINT flags)
 {
+    if (commandId == COMMAND_TAPE_WRITE) {
+        if (m_TapeWriteJob.IsActive())
+            ConfirmCancelTapeWrite();
+        else
+            StartTapeWrite();
+        return true;
+    }
+    if (commandId == COMMAND_DEVICE_REOPEN && m_TapeWriteJob.IsActive())
+        return true;
+
     switch (commandId) {
     case COMMAND_DEVICE_MENU:
         {
@@ -825,6 +848,12 @@ void CTvtTape::RedrawStatusItems()
 
 void CTvtTape::UpdateStatus()
 {
+    // 書き込み中はデバイスを作業スレッドが使っているので、触らない
+    if (m_TapeWriteJob.IsActive()) {
+        UpdateTapeWriteStatus();
+        return;
+    }
+
     if (!m_VcrDevice.IsOpen()) {
         m_DeviceNames.clear();
         if (m_VcrDevice.EnumDevices(&m_DeviceNames) && !m_DeviceNames.empty()) {
@@ -1453,8 +1482,12 @@ bool CTvtTape::ShowDeviceMenuAt(const POINT &pt, UINT flags, HWND hwnd)
     if (hwnd == nullptr)
         return false;
 
-    m_DeviceNames.clear();
-    m_VcrDevice.EnumDevices(&m_DeviceNames);
+    const bool writing = m_TapeWriteJob.IsActive();
+    if (!writing) {
+        m_DeviceNames.clear();
+        m_VcrDevice.EnumDevices(&m_DeviceNames);
+        RedrawStatusItems();  // 見つかったかどうかでボタンの有効・無効が変わる
+    }
 
     HMENU hMenu = ::CreatePopupMenu();
     if (!hMenu)
@@ -1462,22 +1495,28 @@ bool CTvtTape::ShowDeviceMenuAt(const POINT &pt, UINT flags, HWND hwnd)
 
     const bool hasDevices = !m_DeviceNames.empty();
 
-    ::AppendMenuW(hMenu, MF_STRING | (hasDevices ? 0 : MF_GRAYED), MENU_DEVICE_REOPEN, L"デバイスを開き直す");
-    ::AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-
     if (!hasDevices) {
         ::AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"<<デバイスが見つかりません>>");
     } else {
         for (size_t i = 0; i < m_DeviceNames.size(); ++i) {
-            UINT menuFlags = MF_STRING;
+            UINT menuFlags = MF_STRING | (writing ? MF_GRAYED : 0);
             if (m_SelectedDeviceIndex == static_cast<int>(i) || (m_SelectedDeviceIndex < 0 && i == 0))
                 menuFlags |= MF_CHECKED;
             ::AppendMenuW(hMenu, menuFlags, MENU_DEVICE_FIRST + static_cast<UINT>(i), m_DeviceNames[i].c_str());
         }
     }
+    ::AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(hMenu, MF_STRING | (hasDevices && !writing ? 0 : MF_GRAYED), MENU_DEVICE_REOPEN, L"デバイスを開き直す");
+    ::AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(hMenu, MF_STRING | (writing || hasDevices ? 0 : MF_GRAYED), MENU_TAPE_WRITE,
+        writing ? L"テープへの書き込みを中止..." : L"ファイルをテープに書き込む...");
 
     const UINT command = ::TrackPopupMenu(hMenu, TPM_NONOTIFY | TPM_RETURNCMD | flags, pt.x, pt.y, 0, hwnd, nullptr);
     ::DestroyMenu(hMenu);
+
+    if (command == MENU_TAPE_WRITE) {
+        return ExecuteCommandById(COMMAND_TAPE_WRITE);
+    }
 
     if (command == MENU_DEVICE_REOPEN) {
         return ExecuteCommandById(COMMAND_DEVICE_REOPEN);
@@ -1504,6 +1543,13 @@ bool CTvtTape::ShowDeviceMenuAt(const POINT &pt, UINT flags, HWND hwnd)
 
 void CTvtTape::ExecuteTransportAction(int action)
 {
+    // 書き込み中は停止(中止)だけを受け付ける
+    if (m_TapeWriteJob.IsActive()) {
+        if (action == TRANSPORT_STOP)
+            ConfirmCancelTapeWrite();
+        return;
+    }
+
     switch (action) {
     case TRANSPORT_POWER:
         if (!m_VcrDevice.IsOpen()) {
@@ -1609,12 +1655,152 @@ bool CTvtTape::IsRecording() const
     return m_pApp->GetRecordStatus(&recordStatus) && recordStatus.Status == TVTest::RECORD_STATUS_RECORDING;
 }
 
+bool CTvtTape::IsTransportEnabled(int action) const
+{
+    // 書き込み中は停止(中止)だけ
+    if (m_TapeWriteJob.IsActive())
+        return action == TRANSPORT_STOP && !m_TapeWriteJob.IsCanceled();
+
+    // 電源と録画は、デバイスを開いていなくても見つかっていれば使える
+    if (action == TRANSPORT_POWER || action == TRANSPORT_RECORD)
+        return m_VcrDevice.IsOpen() || !m_DeviceNames.empty();
+
+    return m_VcrDevice.IsOpen() && m_VcrDevice.IsDevicePowerOn();
+}
+
 bool CTvtTape::IsPowered()
 {
+    if (m_TapeWriteJob.IsActive())
+        return true;
+
     if (m_VcrDevice.IsOpen())
         m_VcrDevice.UpdateDevicePowerState();
 
     return m_VcrDevice.IsDevicePowerOn();
+}
+
+void CTvtTape::StartTapeWrite()
+{
+    if (m_TapeWriteDialog || m_TapeWriteJob.IsActive() || !m_pApp->IsPluginEnabled())
+        return;
+
+    const HWND hwndOwner = m_pApp->GetAppWindow();
+    if (IsRecording()) {
+        ::MessageBoxW(hwndOwner, L"録画を停止してから実行してください。", kPluginName, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    m_TapeWriteDialog = true;
+
+    wchar_t path[1024] = {};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwndOwner;
+    ofn.lpstrFilter = L"MPEG-2 TS (*.ts;*.m2ts;*.mts)\0*.ts;*.m2ts;*.mts\0すべてのファイル\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = _countof(path);
+    ofn.lpstrTitle = L"テープに書き込むファイル";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_EXPLORER;
+
+    bool accepted = ::GetOpenFileNameW(&ofn) != FALSE;
+    if (accepted) {
+        const std::wstring message = std::wstring(L"テープの現在位置から上書き録画します。よろしいですか?\n\n") + path;
+        accepted = ::MessageBoxW(hwndOwner, message.c_str(), kPluginName,
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK;
+    }
+
+    m_TapeWriteDialog = false;
+    // ダイアログを出している間に状態が変わっていないか確かめる
+    if (!accepted || !m_pApp->IsPluginEnabled() || IsRecording())
+        return;
+
+    // デッキのフィルタを取り込み用のグラフから外す
+    m_VcrDevice.Close();
+    m_PipeControl.Purge();
+    UpdatePreviewWindow();
+
+    if (!m_TapeWriteJob.Begin(m_SelectedDeviceIndex, path)) {
+        m_pApp->AddLog(L"テープへの書き込みを開始できません", TVTest::LOG_TYPE_ERROR);
+        m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
+        m_VcrDevice.Open();
+    } else {
+        m_pApp->AddLog((std::wstring(L"テープへの書き込みを開始します: ") + path).c_str());
+    }
+    UpdateStatus();
+}
+
+void CTvtTape::ConfirmCancelTapeWrite()
+{
+    if (m_TapeWriteDialog)
+        return;
+
+    m_TapeWriteDialog = true;
+    const bool cancel = ::MessageBoxW(m_pApp->GetAppWindow(), L"テープへの書き込みを中止しますか?", kPluginName,
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    m_TapeWriteDialog = false;
+
+    // ダイアログを出している間に終わっていれば何もしない
+    if (cancel && m_TapeWriteJob.IsActive()) {
+        m_TapeWriteJob.Cancel();
+        UpdateStatus();
+    }
+}
+
+void CTvtTape::StopTapeWrite()
+{
+    if (!m_TapeWriteJob.IsActive())
+        return;
+
+    m_TapeWriteJob.Cancel();
+    m_TapeWriteJob.Finish();
+    m_pApp->AddLog(L"テープへの書き込みを中止しました", TVTest::LOG_TYPE_WARNING);
+}
+
+void CTvtTape::PollTapeWrite()
+{
+    if (!m_TapeWriteJob.IsDone()) {
+        UpdateTapeWriteStatus();
+        return;
+    }
+
+    const bool canceled = m_TapeWriteJob.IsCanceled();
+    const std::wstring error = m_TapeWriteJob.Finish();
+
+    m_VcrDevice.SetPreferredDeviceIndex(m_SelectedDeviceIndex);
+    if (!m_VcrDevice.Open())
+        m_pApp->AddLog(L"デバイスのオープンに失敗しました", TVTest::LOG_TYPE_WARNING);
+    UpdateStatus();
+
+    if (!error.empty()) {
+        const std::wstring message = L"テープへの書き込みに失敗しました: " + error;
+        m_pApp->AddLog(message.c_str(), TVTest::LOG_TYPE_ERROR);
+        ::MessageBoxW(m_pApp->GetAppWindow(), message.c_str(), kPluginName, MB_OK | MB_ICONERROR);
+    } else if (m_TapeWriteJob.IsDeckStopped()) {
+        wchar_t message[160] = {};
+        swprintf_s(message, L"デッキが録画を停止したため、書き込みを %d%% で終了しました(テープの終端など)。",
+            m_TapeWriteJob.GetPercent());
+        m_pApp->AddLog(message, TVTest::LOG_TYPE_WARNING);
+        ::MessageBoxW(m_pApp->GetAppWindow(), message, kPluginName, MB_OK | MB_ICONWARNING);
+    } else if (canceled) {
+        m_pApp->AddLog(L"テープへの書き込みを中止しました", TVTest::LOG_TYPE_WARNING);
+    } else {
+        m_pApp->AddLog(L"テープへの書き込みが終わりました");
+    }
+}
+
+void CTvtTape::UpdateTapeWriteStatus()
+{
+    if (m_TapeWriteJob.IsCanceled()) {
+        m_StateText = L"中止中...";
+    } else if (!m_TapeWriteJob.IsWriting()) {
+        m_StateText = L"書込準備中...";
+    } else {
+        wchar_t text[32] = {};
+        swprintf_s(text, L"書込中 %d%%", m_TapeWriteJob.GetPercent());
+        m_StateText = text;
+    }
+    m_TimeCodeText = L"--:--:--";
+    RedrawStatusItems();
 }
 
 bool CTvtTape::ReopenDevice()

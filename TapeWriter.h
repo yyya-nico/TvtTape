@@ -1,0 +1,53 @@
+﻿#pragma once
+
+#include <Windows.h>
+#include <dshow.h>
+#include <string>
+
+class CTsFileSourceFilter;
+
+// TSファイルをD-VHSのテープへ書き込む。
+// 「ファイル読み込み+192バイト化」のソースフィルタをデッキの入力ピンにつなぎ、流し始めてからデッキに録画を指示する。
+// 呼び出し側は、デッキのフィルタを他のグラフから外してから Open すること。
+class CTapeWriter
+{
+public:
+    CTapeWriter();
+    ~CTapeWriter();
+
+    // グラフを組んで接続する。テープは動かさない。
+    // pSink が IAMExtTransport を持たない場合、Start/Stop はデッキ操作をしない。
+    bool Open(IBaseFilter *pSink, const wchar_t *path);
+
+    // Open で決まったバッファの条件(調査用)
+    std::wstring DescribeConnection() const;
+
+    // 送り出しを始めてからデッキに録画を指示する。録画開始を待つので13秒ほどかかる。
+    // hCancel がシグナル状態になると待つのをやめて false を返す(エラーは設定しない)。
+    bool Start(HANDLE hCancel = nullptr);
+
+    // 録画中のデッキが、テープの終端や本体の操作で録画をやめたら true。1秒ほどの間隔で呼ぶこと。
+    // true の後の Close は、デッキを操作しない(終端での自動巻き戻しを止めないため)。
+    bool PollDeckStopped();
+
+    // 送り出しとデッキを止めて、グラフを破棄する。
+    void Close();
+
+    bool IsFinished() const;  // 全データを渡し終えた(失敗した場合も true)
+    double GetProgress() const;  // 0.0～1.0
+    std::wstring GetError() const;
+
+private:
+    bool Fail(const wchar_t *message, HRESULT hr);
+    bool SetTransportMode(long mode);
+    void PowerOn();
+
+    IGraphBuilder *m_pGraphBuilder;
+    IMediaControl *m_pMediaControl;
+    IAMExtTransport *m_pTransport;
+    IBaseFilter *m_pSink;
+    CTsFileSourceFilter *m_pSource;
+    bool m_Recording;
+    int m_NotRecordingCount;
+    std::wstring m_Error;
+};

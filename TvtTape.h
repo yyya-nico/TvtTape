@@ -12,6 +12,7 @@
 #include "TVTestPlugin.h"
 
 #include "PipeControl.h"
+#include "TapeWriteJob.h"
 #include "VcrDevice.h"
 
 class CTvtTape : public TVTest::CTVTestPlugin, public TVTest::CTVTestEventHandler, private CVideoDecoder::CFrameCapture
@@ -40,6 +41,7 @@ public:
     bool IsPowered();
     bool IsPlaying() const { return m_VcrDevice.GetTransportState() == CVcrDevice::TransportState::Play; }
     bool IsRecording() const;
+    bool IsTransportEnabled(int action) const;
     bool DrawTransportIcon(HDC hdc, const RECT &rect, int iconIndex, COLORREF color) const;
 
 private:
@@ -49,6 +51,7 @@ private:
 
     enum {
         MENU_DEVICE_REOPEN = 1,
+        MENU_TAPE_WRITE = 2,
         MENU_DEVICE_FIRST = 100,
     };
 
@@ -87,12 +90,19 @@ private:
     void FeedPreviewVideoPacket(const BYTE *pPayload, size_t payloadSize, bool payloadUnitStart);
     void MonitorRecordingBitrate();
     bool ReopenDevice();
+    void StartTapeWrite();
+    void ConfirmCancelTapeWrite();
+    void StopTapeWrite();
+    void PollTapeWrite();
+    void UpdateTapeWriteStatus();
     int GetButtonWidth() const;
     static LRESULT CALLBACK PreviewWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
     bool OnFrame(const CVideoDecoder::FrameInfo &frame) override;
 
     CVcrDevice m_VcrDevice;
+    CTapeWriteJob m_TapeWriteJob;
+    bool m_TapeWriteDialog;
     CPipeControl m_PipeControl;
     CStatusView m_StatusView;
     DrawUtil::CBitmap m_ButtonIcons;

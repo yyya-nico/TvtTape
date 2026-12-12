@@ -34,6 +34,8 @@ public:
 
     bool Open();
     void Close();
+    // 選択中のデバイスのフィルタを、グラフを組まずに返す(呼び出し側が Release する)
+    IBaseFilter *CreateSourceFilter();
     bool IsOpen() const;
 
     bool Play();

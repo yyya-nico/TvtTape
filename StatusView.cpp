@@ -98,6 +98,8 @@ bool CStatusView::OnMouseAction(MOUSE_ACTION action, HWND hwnd, const POINT &cur
         if (fCaptured && i == m_hotItem || !fCaptured && statusRect.left + left <= cursorPos.x && cursorPos.x < statusRect.left + right) {
             int x = cursorPos.x - statusRect.left - left;
             int y = cursorPos.y - statusRect.top;
+            if (!m_itemList[i]->IsEnabled())
+                break;
             switch (action) {
             case MOUSE_ACTION_LDOWN:
                 m_itemList[i]->OnLButtonDown(x, y);
@@ -130,7 +132,7 @@ bool CStatusView::OnMouseAction(MOUSE_ACTION action, HWND hwnd, const POINT &cur
 bool CStatusView::GetHotRect(const RECT &statusRect, RECT *pRect) const
 {
     int left, right;
-    if (!GetItemPartition(m_hotItem, &left, &right)) return false;
+    if (!GetItemPartition(m_hotItem, &left, &right) || !m_itemList[m_hotItem]->IsEnabled()) return false;
     ::SetRect(pRect, statusRect.left + left, statusRect.top, statusRect.left + right, statusRect.bottom);
     return true;
 }
@@ -146,8 +148,15 @@ void CStatusView::Draw(HDC hdc, const RECT &statusRect, const LOGFONT &logFont, 
             GetItemClientRect(m_itemList[i]->GetID(), &rc);
             HFONT hfontOld = SelectFont(hdc, hfont);
             int oldBkMode = ::SetBkMode(hdc, TRANSPARENT);
-            COLORREF crOldText = ::SetTextColor(hdc, i == m_hotItem ? crHText : crText);
-            COLORREF crOldBk = ::SetBkColor(hdc, i == m_hotItem ? crHBk : crBk);
+            const bool enabled = m_itemList[i]->IsEnabled();
+            const bool hot = enabled && i == m_hotItem;
+            // 無効な項目は、文字色を背景色に寄せた灰色にする
+            const COLORREF crDisabled = RGB(
+                (GetRValue(crText) * 2 + GetRValue(crBk) * 3) / 5,
+                (GetGValue(crText) * 2 + GetGValue(crBk) * 3) / 5,
+                (GetBValue(crText) * 2 + GetBValue(crBk) * 3) / 5);
+            COLORREF crOldText = ::SetTextColor(hdc, hot ? crHText : enabled ? crText : crDisabled);
+            COLORREF crOldBk = ::SetBkColor(hdc, hot ? crHBk : crBk);
             m_itemList[i]->Draw(hdc, &rc);
             ::SetBkColor(hdc, crOldBk);
             ::SetTextColor(hdc, crOldText);
