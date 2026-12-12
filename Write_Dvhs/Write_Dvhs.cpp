@@ -38,9 +38,12 @@ std::wstring GetModuleSiblingPath(const wchar_t *extension)
     return result + extension;
 }
 
-// TVTest には失敗の理由を渡せないので、ログファイルに残す
+// TVTest には失敗の理由を渡せないので、ini で有効にした場合はログファイルに残す
 void Log(const std::wstring &message)
 {
+    if (::GetPrivateProfileIntW(L"Log", L"Enable", 0, GetModuleSiblingPath(L".ini").c_str()) == 0)
+        return;
+
     SYSTEMTIME time;
     ::GetLocalTime(&time);
     wchar_t stamp[32];
